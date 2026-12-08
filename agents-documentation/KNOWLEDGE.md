@@ -37,3 +37,8 @@ Labels: **Verified** (observed or tested, with evidence) · **Inferred**
 ## Hypotheses to test
 
 - The Secure Boot hypothesis above; whether `-WhatIf` reaches `Enable-BitLocker`/`Disable-BitLocker` from inside class methods; the lab VM's TPM and Secure Boot support.
+- Noticed by Pshelly during the OZOLogger review (2026-12-07): the script
+  defines its own `Write-OZOProvider` (around line 548), which shadows the
+  OZOLogger module's function of the same name. Check whether that's
+  intended; OZOLogger 1.2.0 will restore the module function's caller-name
+  behaviour (OZOLogger F1).
