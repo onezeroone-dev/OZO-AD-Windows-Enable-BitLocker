@@ -25,3 +25,25 @@ None.
 - Is decrypting a volume protected by other protectors (for example TPM+PIN) the intended behaviour, or should the script stop and report?
 - Which deployment tool runs it in practice, and what timeout does it apply? (Decryption waits can last hours.)
 - The README's release link points at `OZO-Windows-Enable-BitLocker`, not this repo's name. Was the repo renamed?
+
+## Found from another repo (2026-12-12)
+
+While fixing the same pattern in OZO-Windows-Event-Log-Provider-Setup
+(its DECISIONS D7), Pshelly read this script's 32-bit-to-64-bit relaunch
+(around line 584 of `ozo-ad-windows-enable-bitlocker.ps1`) and found, **by reading only (not tested here)**:
+
+- `Start-Process -Wait` without `-PassThru` drops the child's exit code, so
+  the parent ends with exit 0 whatever the child did.
+- The `powershell.exe` path is built from `$Env:windir`, which unelevated code can
+  redirect (PaulBlart's L2 in that repo); use the Windows API folder paths.
+- `-NonInteractive` is always passed, so `-Confirm` can never prompt in the
+  child.
+- `-WindowStyle Hidden` with `-NoNewWindow` probably hides the shared
+  console window (Inferred).
+- String parameter values are quoted naively when passed on.
+- No guard against a relaunch loop.
+
+The fixed, tested version to copy is in
+`OZO-Windows-Event-Log-Provider-Setup/ozo-windows-event-log-provider-setup.ps1`
+(the relaunch functions, tests R1-R5 and W64a-c). Add a failing test first,
+as for any bug fix.
