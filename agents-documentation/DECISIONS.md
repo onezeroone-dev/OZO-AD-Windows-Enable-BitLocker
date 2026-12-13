@@ -272,3 +272,14 @@ The first real run on the AD lab client (KNOWLEDGE.md, "Lab run, 2026-12-13") fo
 - **L1, an interrupted activation stayed unprotected for good.** A clear-key volume (Windows device encryption) whose activation stopped after the recovery password was added (AD backup refused by the GPO, a step declined at `-Confirm`, or a failed TPM add) looks like a suspended volume: FullyEncrypted, protection Off, a protector present. Every later run logged "protection is suspended; leaving it alone", exited 0 and never finished, and the warning's advice (`Resume-BitLocker`) would have made the OS volume ask for its recovery password at every boot. **Decided:** with protection Off, an operating system volume without any TPM-type protector, or a data volume without a recovery password, is activated (the missing protectors added and backed up, then protection on), as a clear key with no protectors already was. A volume that still has those protectors is still left alone as suspended (D4). Operators see: such a volume is now activated (exit 0), and the event reads "C: is encrypted with a clear key and is missing its protectors; activating BitLocker protection." (was "... with a clear key and no protectors; ..."). **Limit:** a data volume with a recovery password and protection Off can't be told from a suspended one (`GetSuspendCount` is 0 for both), so it stays "suspended".
 - **L3, `-Confirm` asked about module aliases.** On a real console, a `-Confirm` run first asked a "Set Alias" question for each alias the imported modules set (12 for CimCmdlets alone, then more), and "No to All" didn't end them. **Decided:** `Import-OZOBitLockerModule` turns confirmation off for the imports, as it already turned -WhatIf off. Operators see only the script's own prompts, in the order the tests assume.
 - **L2, `-WhatIf` noise.** A `-WhatIf` run printed 12 "What if: ... Set Alias" lines (CimCmdlets loaded on first use). It is now imported with the other modules, with -WhatIf off: the output lists only the script's own steps.
+
+## D12: The human approves D4-D9 (2026-12-13, the human)
+
+- **Decision:** the human approved every consultant decision made so far
+  ("I agree with all of your decisions"): D4-D9, including no more
+  decryption, TPM+PIN kept, suspended volumes left alone, exit codes
+  0/1/3010, the 30-second restart, 1.2.0 (not 2.0.0), the rotation advisory
+  for 1.0.0/1.1.0 operators, D7, D8 and D9. Also: no rename (Lawra's N3);
+  Lawra's proposed `SECURITY.md` bullets are accepted. D10 and D11 came later
+  and are still for review. The optional GitHub security advisory and
+  unlisting 1.0.0/1.1.0 on the Gallery were not decided: ask at release.

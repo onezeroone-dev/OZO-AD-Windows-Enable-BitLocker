@@ -2,29 +2,17 @@
 
 Last handoff: 2026-12-13
 
-**Mid-cycle on 1.2.0, not released.** The human asked the consultant to work
-independently (D2), deciding questions and flagging them for review, favouring
-fixing now. On 2026-12-13: Pshelly fixed Contesta's F1, wrote her gaps F2-F9
-and made PaulBlart's D6 fixes N1-N4 (every BitLocker read and change now goes
-through `Win32_EncryptableVolume` CIM; D7 lists what operators see).
-Contesta's re-audit (`reviews/contesta-audit-2-2026-12-13.md`) found **G1,
-broken**: after a failed hardware test Windows removes every protector, so the
-N2 fix still restarted and re-added recovery passwords on every run. Fixed the
-same day (D8): the status is read first, a registry marker remembers a started
-test across the restart, and `-RetryHardwareTest` opts back in. Unit suite
-**294 passed, 0 failed** on 5.1 (Pshelly, 2026-12-13, 187 s; PSSA 0; 4 of 4
-G1 mutants killed). Contesta hasn't audited the G1 change yet. Later the
-same day Pshelly closed Contesta's G2-G6 (step 1 below): suite **338 passed,
-0 failed** on 5.1 (366 s; PSSA 0); her A1-A6 and A10 all survived the old
-suite and are all killed now. G5 changed the S_FALSE backup error (D9, for
-the human to review). Contesta's third audit (step 2, done): **green and sound,
-with small gaps** (H1-H8; 5 of her 12 D8 mutants survived). Pshelly closed
-them the same day: suite **350 passed, 0 failed** on 5.1 (236 s; PSSA 0),
-B1, B3, B7, B8, B9 all killed, and D10 (for the human to review): a refused
-or declined `-RetryHardwareTest` keeps the hardware-test marker. **First lab
-run done (Pshelly, 2026-12-13):** 21 real runs on the AD lab client; D8, D9,
-D10 and the CIM assumptions hold; N1 not found; three bugs found and fixed
-(D11, for the human to review); suite **359 passed, 0 failed** on 5.1, PSSA 0.
+**Mid-cycle on 1.2.0, not released. The first lab run is done.** The human
+asked the consultant to work independently (D2) and on 2026-12-13 approved
+D4-D9 (D12). That day: Pshelly closed Contesta's G2-G6; Contesta's third
+audit was green and sound with small gaps
+(`reviews/contesta-audit-3-2026-12-13.md`); Pshelly closed H1-H8 and made the
+H6 fix (D10). Lawra wrote the exact texts for Commela
+(`reviews/lawra-texts-2026-12-13.md`). Then 21 real runs on the AD lab
+client (KNOWLEDGE.md "Lab run, 2026-12-13"): D8, D9 and D10 held, PaulBlart's
+N1 check was clean (no recovery password in any log), Lawra's rotation steps
+work, and L1-L3 were fixed test first (D11). Unit suite **359 passed, 0
+failed** on 5.1 (Pshelly's run), PSScriptAnalyzer 0.
 
 ## Blocker
 
@@ -32,70 +20,43 @@ None.
 
 ## Next steps
 
-1. **Done (2026-12-13, Pshelly):** 44 new tests (Functions 163 -> 201,
-   Script 91 -> 97), suite 338/338, mutants A1-A6 and A10 7 of 7 killed (all
-   7 survived the old suite); D9 for the S_FALSE message. Was: Contesta's G2-G6 from
-   `reviews/contesta-audit-2-2026-12-13.md`, each test first: G2 wrapper and
-   FixProtectors decline tests (her mutants A1, A2, A3, A10 survived); G3 fake
-   refuses a wrong CIM namespace (A4); G4 fake checks argument names (A5); G5
-   AD backup returning S_FALSE (1) gives exit 1 with a message naming the GPO
-   as the likely cause (A6); G6 rename or give a real positive control to
-   `Functions.Tests.ps1` ~:274-283 and `Script.Tests.ps1` ~:366-377. Re-check
-   A1-A6 and A10 in temp copies. Unit command: KNOWLEDGE.md.
-2. **Done (2026-12-13):** Contesta's third audit (`reviews/contesta-audit-3-2026-12-13.md`):
-   green and sound, with small gaps, 338/338. Pshelly then closed H1-H8 (H9
-   needs nothing): 12 new tests, suite 350/350, B1, B3, B7, B8, B9 killed; H6
-   became D10. These tests aren't audited by Contesta yet; her next official
-   run (before the merge) covers them.
-3. **Commela** (M3): help block (`.SYNOPSIS`, `.OUTPUTS`, WhatIf/Confirm,
-   `.PARAMETER RetryHardwareTest` (reworded for D10), the retry event (D10,
-   LOG.md), the two HardwareTestFailed messages, the
-   long CHANGELOG 1.2.0 row), README (title "OZ AD", example without
-   `-SkipSecureBootCheck`, `-RetryHardwareTest`, hardware-test exit 1, "no
-   BitLocker module commands"), GUIDE.md delegation section with PaulBlart's
-   wording (second review, L2), screenshot alt text, credits from
-   Contributors. **Lawra first** (exact texts for Commela, as done for
-   OZO-Windows-Support-Doctor on 2026-12-13): `.COPYRIGHT` and `.NOTES` GPL
-   notice, README License and Trademarks sections, `SECURITY.md` (PaulBlart's
-   accepted-risk bullets; he says the third can go now N1 is fixed), and the
-   recovery-password advisory replacing the CHANGELOG placeholder.
-4. **Done (2026-12-13, Pshelly):** the lab run (KNOWLEDGE.md "Lab run,
-   2026-12-13", D11). Still open: the GUIDE.md delegation right on the DC,
-   gpresult XML for a WMI-filtered and an invalid GPO, a real `-Restart` run.
-   Commela's step 3 now also has the D11 texts (event text, help lines) and
-   N1's outcome (the R1 claim can stay). Was: **Lab run (the human allowed the AD lab, 2026-12-13).** The AD lab was being
-   rebuilt from 2026-12-13 by the OZO Lab session; the new client has Secure
-   Boot and a vTPM. Check `claude/global-projects/ozo-lab/STATUS.md` or ask
-   that session it's usable before starting. **Next.** Linny with Pshelly:
-   Contesta's third audit, "For the lab run" items 1-6 (supersedes and
-   includes her second audit's list), and the second audit's ("For a lab run": real post-failure state and after
-   one more restart, GetKeyProtectors on a never-encrypted volume,
-   ProtectKeyWithTPM next to TpmPin, EncryptAfterHardwareTest without
-   PrepareVolumeEx, S_FALSE backup, unknown CIM argument names,
-   Encrypt/ResumeConversion), the marker key written and removed as SYSTEM,
-   KNOWLEDGE.md "Lab questions still open", and PaulBlart's N1 check (module
-   logging on, search the logs for the real recovery password). Then the
-   GUIDE.md delegation right on the DC.
-5. Then ask the human, and `merge-release` (public: tag v1.2.0); the human
-   publishes with OZO-Publish-PowerShell 2.0.0; the consultant verifies
-   (`claude/knowledge/powershell-gallery-publishing.md`).
+1. **Contesta** audits everything since her third audit: the H1-H8 tests and
+   the D10 change, and the lab-run changes (D11: 6 state-table rows, N7b,
+   N7c, the L3 test, 2 changed import tests, the fake's empty-array
+   GetKeyProtectors and "only a second Tpm refused"). Mutate each of L1's two
+   conditions (`ozo-ad-windows-enable-bitlocker.ps1` ~:1013) and L3 (~:312).
+   Her run is the one reported.
+2. **Commela** (M3), with Lawra's texts (texts 1-4; 5 optional), keeping
+   what Lawra lists under "Must survive your edits": help block, README
+   (title "OZ AD", example without `-SkipSecureBootCheck`,
+   `-RetryHardwareTest`, hardware-test exit 1, "no BitLocker module
+   commands", `README.md:56` per D11), `SECURITY.md` (new; Lawra's bullets,
+   now accepted by the human, D12, so drop the "Proposed" markers), the
+   advisory in place of the CHANGELOG placeholder, the CHANGELOG 1.2.0 row
+   (L1-L3, D9 message), GUIDE.md delegation section (PaulBlart's second
+   review, L2), credits from Contributors (add Lawra). Exact D10 and D11
+   texts: LOG.md entries of 2026-12-13. N1 passed, so the "no recovery
+   password passes through PowerShell" claim stays unsoftened.
+3. **Remaining lab items** (optional before release; the human decides):
+   the GUIDE.md delegation right on the DC, gpresult XML for a WMI-filtered
+   and an invalid GPO, a real `-Restart` run, TPM+PIN end to end, the
+   32-bit relaunch. No checkpoints on lab VMs (the human's rule,
+   `claude/labs/ozo-lab-host.md`).
+4. Ask the human: `merge-release` (public: tag v1.2.0), and whether to file
+   a GitHub security advisory and unlist 1.0.0/1.1.0 on the Gallery. The
+   human publishes with OZO-Publish-PowerShell 2.0.0 (JSON already at
+   1.2.0); the consultant verifies
+   (`~/Git/Orchestrator/claude/knowledge/powershell-gallery-publishing.md`).
 
 ## Done but unverified
 
-- The lab run (2026-12-13) covered activation, encryption, a failed hardware
-  test and retry, data volumes, -WhatIf, -Confirm and SYSTEM. Not run for
-  real: `-Restart`, TPM+PIN through the whole script, the 32-bit relaunch,
-  WMI-filtered or invalid GPOs. The D11 tests aren't audited by Contesta yet.
+- D11's tests and the H1-H8 tests aren't audited by Contesta yet.
+- Contesta's H4 backup branch (~:1589) is unreachable in the lab (no
+  protector survives a failed test); kept, harmless.
 
 ## Open questions (for the human to review)
 
-DECISIONS.md D4-D10 ("For the human to review"), above all: no more
-decryption; TPM+PIN kept; suspended volumes left alone; exit codes 0/1/3010
-(Intune treats 3010 as failure); 30-second restart kept; 1.2.0 versus 2.0.0;
-telling 1.0.0/1.1.0 operators to rotate recovery passwords; D7 (a declined
-step stops that volume; error texts now quote CIM return codes); D8 (a failed
-hardware test stops for good until `-RetryHardwareTest`; a registry marker
-under `HKLM:\SOFTWARE\OneZeroOne\`); D9 (the S_FALSE backup error names the
-GPO); D10 (a refused or declined retry keeps the marker); D11 (lab fixes: an
-interrupted activation is activated, not left as suspended; no alias prompts
-or What-if lines from module imports).
+- D10 (a refused retry keeps the hardware-test marker) and D11 (L1: an
+  interrupted activation is now finished; L3/L2: no alias prompts or
+  What-if lines from module imports). Both came after the D12 approval.
+- Optional: GitHub security advisory (CWE-532) and unlisting 1.0.0/1.1.0.

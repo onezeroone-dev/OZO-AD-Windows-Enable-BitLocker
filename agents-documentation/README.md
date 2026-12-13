@@ -37,3 +37,4 @@ list, so keep it accurate and don't remove past contributors.
 - PaulBlart: security reviews of 1.1.0 and 1.2.0
 - Linny: BitLocker policy, deployment timeouts and restart practice
 - Contesta: test audit and mutation testing of 1.2.0
+- Lawra: licensing review, SECURITY.md and the recovery-password advisory texts (2026-12-13)

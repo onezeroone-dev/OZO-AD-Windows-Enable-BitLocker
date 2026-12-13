@@ -2,6 +2,14 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (consultant, handoff)
+
+Agents: consultant, Pshelly (four jobs), Contesta, Lawra.
+G2-G6, Contesta audit 3 (green and sound, small gaps; mutants B1-B12: 7
+killed, B1/B3/B7/B8/B9 survived, then killed by H1-H4), H6 fix (D10), Lawra's
+texts, lab run (21 real runs, N1 clean, L1-L3 fixed, D11): 359. The human
+approved D4-D9 (D12). Next: Contesta audits D11 tests.
+
 ## 2026-12-13 (Pshelly, first lab run on the AD lab client)
 
 - 21 real runs on `WIN-4AEOJJVTM8K` (admin and SYSTEM, -WhatIf, -Confirm on a real console, activate, encrypt, failed hardware test, retry, data volume, resume). Facts in KNOWLEDGE.md "Lab run, 2026-12-13"; D8, D9, D10 and the CIM hypotheses hold. No checkpoint (the human's lab rule).
