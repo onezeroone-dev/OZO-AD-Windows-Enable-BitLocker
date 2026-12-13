@@ -1,17 +1,19 @@
 # Status: resume here
 
-Last handoff: 2026-12-12
+Last handoff: 2026-12-13
 
-**Mid-cycle on 1.2.0, not released.** The human asked the consultant
-(2026-12-12) to bring this script up to standard independently, deciding
-questions and flagging them for review (D2). Done this session: M1 answers,
-Pshelly's M2 review, PaulBlart's security review and Linny's policy answers
-(`reviews/`); fix scope D3-D5; Pshelly's rewrite to plain functions and a
-182-test unit suite (version 1.2.0: never decrypts, fixes protectors in
-place, recovery passwords in no output stream, exit codes 0/1/3010, fixed
-32-bit relaunch); PaulBlart's second read (D6: N1-N4 to fix); Contesta's
-audit: **green with gaps**, 24 of 32 mutants killed, one code defect F1
-(`reviews/contesta-audit-2026-12-12.md`).
+**Mid-cycle on 1.2.0, not released.** The human asked the consultant to work
+independently (D2), deciding questions and flagging them for review, favouring
+fixing now. On 2026-12-13: Pshelly fixed Contesta's F1, wrote her gaps F2-F9
+and made PaulBlart's D6 fixes N1-N4 (every BitLocker read and change now goes
+through `Win32_EncryptableVolume` CIM; D7 lists what operators see).
+Contesta's re-audit (`reviews/contesta-audit-2-2026-12-13.md`) found **G1,
+broken**: after a failed hardware test Windows removes every protector, so the
+N2 fix still restarted and re-added recovery passwords on every run. Fixed the
+same day (D8): the status is read first, a registry marker remembers a started
+test across the restart, and `-RetryHardwareTest` opts back in. Unit suite
+**294 passed, 0 failed** on 5.1 (Pshelly, 2026-12-13, 187 s; PSSA 0; 4 of 4
+G1 mutants killed). Contesta hasn't audited the G1 change yet.
 
 ## Blocker
 
@@ -19,43 +21,54 @@ None.
 
 ## Next steps
 
-1. **Pshelly, one job:** fix Contesta's F1 (`-WhatIf` exits 1 on an OS volume
-   with only a stray TPM protector; the "only protector" check runs before
-   `ShouldProcess`, script around :805-813), write her missing tests F2-F9
-   (F2 first: a D4 rule), then the D6 fixes N1-N4, each test first
-   (`reviews/security-review-2-2026-12-12.md` has the tests). N1 is the big
-   one: reach recovery passwords only through `Win32_EncryptableVolume` CIM.
-   Unit command and counts: KNOWLEDGE.md.
-2. **Contesta** re-audits after step 1 (her verdict covers 1.2.0 before D6).
-3. **Commela** (M3): help block (`.SYNOPSIS`, `.OUTPUTS`, WhatIf/Confirm),
-   README (title "OZ AD", example without `-SkipSecureBootCheck`), GUIDE.md
-   delegation section with PaulBlart's exact wording in his second review
-   (L2), alt text on every screenshot, README credits from the Contributors
-   list. **Lawra:** `.COPYRIGHT` line (GPL-2.0-only, holder and years),
-   `SECURITY.md` (house template, PaulBlart's three accepted-risk bullets),
-   and the recovery-password advisory replacing the CHANGELOG placeholder
-   (draft in PaulBlart's second review).
-4. Then `merge-release` (public repo: tag v1.2.0), the human publishes with
-   OZO-Publish-PowerShell 2.0.0, the consultant verifies
-   (`claude/knowledge/powershell-gallery-publishing.md`). Ask the human first
-   whether a lab run comes before release (step 5).
-5. **Lab (only when the human asks):** the fakes' assumptions in KNOWLEDGE.md
-   "Lab questions still open" (above all `-TpmProtector` on a TpmPin volume,
-   `Encrypt`/`ResumeConversion`, `GetHardwareTestStatus`, real gpresult XML
-   for a WMI-filtered GPO), N1 with module logging on, and the GUIDE.md
-   delegation right on the lab DC (Linny). The lab client probably already
-   has a vTPM and Secure Boot (Linny's policy review, item 6).
+1. **Pshelly, one small job:** Contesta's G2-G6 from
+   `reviews/contesta-audit-2-2026-12-13.md`, each test first: G2 wrapper and
+   FixProtectors decline tests (her mutants A1, A2, A3, A10 survived); G3 fake
+   refuses a wrong CIM namespace (A4); G4 fake checks argument names (A5); G5
+   AD backup returning S_FALSE (1) gives exit 1 with a message naming the GPO
+   as the likely cause (A6); G6 rename or give a real positive control to
+   `Functions.Tests.ps1` ~:274-283 and `Script.Tests.ps1` ~:366-377. Re-check
+   A1-A6 and A10 in temp copies. Unit command: KNOWLEDGE.md.
+2. **Contesta** re-audits (third audit): G1/D8 and G2-G6.
+3. **Commela** (M3): help block (`.SYNOPSIS`, `.OUTPUTS`, WhatIf/Confirm,
+   `.PARAMETER RetryHardwareTest`, the two HardwareTestFailed messages, the
+   long CHANGELOG 1.2.0 row), README (title "OZ AD", example without
+   `-SkipSecureBootCheck`, `-RetryHardwareTest`, hardware-test exit 1, "no
+   BitLocker module commands"), GUIDE.md delegation section with PaulBlart's
+   wording (second review, L2), screenshot alt text, credits from
+   Contributors. **Lawra first** (exact texts for Commela, as done for
+   OZO-Windows-Support-Doctor on 2026-12-13): `.COPYRIGHT` and `.NOTES` GPL
+   notice, README License and Trademarks sections, `SECURITY.md` (PaulBlart's
+   accepted-risk bullets; he says the third can go now N1 is fixed), and the
+   recovery-password advisory replacing the CHANGELOG placeholder.
+4. **Lab run (the human allowed the AD lab, 2026-12-13).** The AD lab was being
+   rebuilt from 2026-12-13 by the OZO Lab session; the new client has Secure
+   Boot and a vTPM. Check `claude/global-projects/ozo-lab/STATUS.md` or ask
+   that session it's usable before starting. Linny with Pshelly: Contesta's
+   lab list (second audit, "For a lab run": real post-failure state and after
+   one more restart, GetKeyProtectors on a never-encrypted volume,
+   ProtectKeyWithTPM next to TpmPin, EncryptAfterHardwareTest without
+   PrepareVolumeEx, S_FALSE backup, unknown CIM argument names,
+   Encrypt/ResumeConversion), the marker key written and removed as SYSTEM,
+   KNOWLEDGE.md "Lab questions still open", and PaulBlart's N1 check (module
+   logging on, search the logs for the real recovery password). Then the
+   GUIDE.md delegation right on the DC.
+5. Then ask the human, and `merge-release` (public: tag v1.2.0); the human
+   publishes with OZO-Publish-PowerShell 2.0.0; the consultant verifies
+   (`claude/knowledge/powershell-gallery-publishing.md`).
 
 ## Done but unverified
 
-- Every behaviour rests on mocked BitLocker, TPM and Secure Boot cmdlets; no
-  real run anywhere yet.
+- Every behaviour rests on fakes of `Win32_EncryptableVolume`, TPM and Secure
+  Boot; no real run anywhere yet. D8's model of a failed hardware test comes
+  from Microsoft's documentation, not observation.
 
 ## Open questions (for the human to review)
 
-Every DECISIONS.md entry marked "For the human to review" (D4-D6), above
-all: no more decryption; TPM+PIN kept; suspended volumes left alone (Linny
-would resume count-0 suspensions); exit codes 0/1/3010 (Intune platform
-scripts treat 3010 as failure); 30-second `Restart-Computer` kept; version
-1.2.0 versus 2.0.0; whether to tell 1.0.0/1.1.0 operators to rotate recovery
-passwords.
+DECISIONS.md D4-D8 ("For the human to review"), above all: no more
+decryption; TPM+PIN kept; suspended volumes left alone; exit codes 0/1/3010
+(Intune treats 3010 as failure); 30-second restart kept; 1.2.0 versus 2.0.0;
+telling 1.0.0/1.1.0 operators to rotate recovery passwords; D7 (a declined
+step stops that volume; error texts now quote CIM return codes); D8 (a failed
+hardware test stops for good until `-RetryHardwareTest`; a registry marker
+under `HKLM:\SOFTWARE\OneZeroOne\`).
