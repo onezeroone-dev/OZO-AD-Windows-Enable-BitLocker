@@ -5,14 +5,32 @@ Labels: **Verified** (observed or tested, with evidence) · **Inferred**
 
 ## Environment and commands
 
-- There is **no test suite** and no test command yet. Proposed: `Invoke-Pester -Path ./tests -ExcludeTagFilter Lab` from the repo root. **Verified** (2026-12-04): no tests in the repo.
-- Lint: `Invoke-ScriptAnalyzer -Path . -Recurse`. On 2026-12-04 (PSScriptAnalyzer 1.25.0, PowerShell 7.6.10): 6 findings, 5 `PSAvoidTrailingWhitespace` (Information) and 1 `PSAvoidUsingWMICmdlet` (Warning, `Get-WmiObject` on line 285). **Verified**; same result 2026-12-12 (PSScriptAnalyzer 1.25.0, PowerShell 7.6.11).
-- Parses cleanly in PowerShell 7.6.11 and Windows PowerShell 5.1.26100. `Test-ScriptFileInfo` passes on 5.1. **Verified** (2026-12-12).
+- **Unit tests** (Windows PowerShell 5.1, Pester 5.5+, unelevated; the runner refuses elevation and PowerShell 7):
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Tests\Invoke-UnitTests.ps1`
+  From an agent's Bash tool: `env -u PSModulePath powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Tests\Invoke-UnitTests.ps1'`.
+  Result 2026-12-12 (version 1.2.0, Pester 6.2.0, 5.1.26100): see "Verified runs" below. Takes about 3 minutes (most tests start a child `powershell.exe`).
+- **Old-code check:** `... -File .\Tests\Invoke-UnitTests.ps1 -ScriptPath <copy of 1.1.0>` runs only `Script.Tests.ps1` and `Structure.Tests.ps1` against that copy. Get the copy with `git show 61b4947:ozo-ad-windows-enable-bitlocker.ps1 > %TEMP%\ozo-bl-110\ozo-ad-windows-enable-bitlocker.ps1` (keep the file name). Expect failures.
+- **Lint:** `Invoke-ScriptAnalyzer -Path . -Recurse -Settings .\PSScriptAnalyzerSettings.psd1` (Warning and Error only); Information separately with `-Severity Information`. `File.Tests.ps1` also runs it on the script.
+- **Test layout:** `Tests/Unit/File.Tests.ps1` (file, contract, help, lint, fake coverage), `Structure.Tests.ps1` (AST: no `Disable-BitLocker`/`Suspend-BitLocker`/`Clear-BitLockerAutoUnlock`, no While/Do/For loop, every BitLocker change behind `ShouldProcess` with `-WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -ErrorAction Stop` in a `Try`), `Functions.Tests.ps1` (functions loaded by AST, in-process), `Script.Tests.ps1` (stubbed sandbox copy in a child `powershell.exe`, exit codes, `-WhatIf` both ways, recovery passwords in no stream, W64 relaunch from SysWOW64). `Tests/Support/FakeBitLocker/FakeBitLocker.psm1` fakes every BitLocker, Storage, TPM, Secure Boot, CIM, event-log, sleep and restart command; it is a **script module** like Microsoft's BitLocker module, so `-WhatIf` reaches it the same way. The fake machine is a CliXml file named by `OZO_BL_MACHINE` (must be under TEMP), shared by the test and its child process; every change is appended to `Calls`, every event to `Events`. No Integration (lab) test file yet.
+- Version 1.1.0 parsed cleanly in PowerShell 7.6.11 and Windows PowerShell 5.1.26100, and `Test-ScriptFileInfo` passed on 5.1. **Verified** (2026-12-12).
 - **Never run this script for real on the human's workstation.** It can decrypt volumes and force a restart. Live tests belong on the lab's Windows 11 client VM (`~/Git/Orchestrator/claude/labs/ozo-ad-lab.md`); Linny found the lab script creates that VM with a vTPM and Secure Boot (`reviews/linny-policy-2026-12-12.md` section 6), but whether the current VM has them is still a **Hypothesis** to check.
+
+### Verified runs (2026-12-12, Pshelly, workstation, unelevated)
+
+| Run | Command | Result |
+|---|---|---|
+| Unit suite, 1.2.0 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Tests\Invoke-UnitTests.ps1` (5.1.26100, Pester 6.2.0) | 182 passed, 0 failed, 0 skipped, exit 0 (about 4.7 minutes) |
+| Old-code check, 1.1.0 | same with `-ScriptPath %TEMP%\ozo-bl-110\ozo-ad-windows-enable-bitlocker.ps1` | 67 run: **59 failed**, 8 passed, runner exit 59. The 8 that pass on 1.1.0 aren't bug proofs: S1 for Suspend-BitLocker, Clear-BitLockerAutoUnlock, Disable-BitLockerAutoUnlock and Lock-BitLocker (1.1.0 never called them either), E2 (`-Restart` after enabling, 1.1.0's behaviour kept), P2 (`-SkipSecureBootCheck`), O6 (removable volume skipped), W64d with a plain GPO name. |
+| Lint, 7.6.11 and 5.1.26100, PSScriptAnalyzer 1.25.0 | `Invoke-ScriptAnalyzer -Path . -Recurse -Settings .\PSScriptAnalyzerSettings.psd1` | 0 findings at Warning or Error, on both |
+| Lint, Information | `Invoke-ScriptAnalyzer -Path . -Recurse -Severity Information` (7.6.11) | 0 in the script; 22 `PSProvideCommentHelp` on test helpers |
+| `Test-ScriptFileInfo`, 5.1 | | passes, version 1.2.0 |
 
 ## Architecture and key facts
 
-- One file, version 1.1.0, `#Requires -Version 5.1 -RunAsAdministrator`. Does **not** use the OZO modules: it carries its own `Write-OZOProvider` (event log: "One Zero One" provider, falling back to Microsoft-Windows-PowerShell event 4100) and `Get-OZOPSArgumentList`. **Verified** (read 2026-12-04).
+- **Version 1.2.0 (2026-12-12, Pshelly; D3, D4):** one file, plain functions, no classes; `#Requires -RunAsAdministrator` (line 1), `-Version 5.1`, `-PSEdition Desktop`; `Set-StrictMode -Version Latest`. Same parameters; default `ConfirmImpact` (Medium), so nothing prompts unless `-Confirm` is given. Main block: `Try { relaunch or Invoke-OZOEnableBitLocker } Catch { 1 }; exit $ExitCode`. Order: import modules, RSoP (`gpresult /scope computer /x`, exit code checked), GPO applied (not access denied, not filtered out, valid), Secure Boot (`$true` only), TPM, then volumes. Every BitLocker change is in its own wrapper (`Add-OZORecoveryPassword`, `Backup-OZORecoveryPassword`, `Add-OZOTpmProtector`, `Remove-OZOKeyProtector`, `Enable-OZOBitLocker`, `Start-OZOConversion`, `Resume-OZOBitLocker`, `Enable-OZOAutoUnlock`, `Restart-OZOComputer`) that returns `Done`, `Skipped` (`-WhatIf` or not confirmed) or `Failed`. Reads (`Get-OZOBitLockerVolume`, the module import) turn the global `$WhatIfPreference` off and restore it. Snapshots never hold a recovery password. System paths come from `[Environment]::SystemDirectory` and `GetFolderPath('Windows')`. **Verified** by the suite.
+- Data volumes start encrypting through `Win32_EncryptableVolume.Encrypt`, and paused encryption resumes through `ResumeConversion` (both via `Start-OZOConversion`), so no second recovery password is added after the backup; the OS volume uses `Enable-BitLocker -TpmProtector`, which schedules the hardware test. Docs: Encrypt "begins encryption of a fully decrypted volume, or resumes encryption of a partially encrypted volume ... When decryption is paused or in-progress, this method stops the decryption and begins encryption" (so never call it on a decrypting volume; the script refuses those); ResumeConversion "resumes the encryption or decryption of a volume". https://learn.microsoft.com/windows/win32/secprov/encrypt-win32-encryptablevolume, https://learn.microsoft.com/windows/win32/secprov/resumeconversion-win32-encryptablevolume. **Verified** (docs, 2026-12-12).
+- Microsoft's `Add-BitLockerKeyProtector -TpmProtector` calls `ProtectKeyWithTPM`, then **deletes** any TpmPin, TpmStartupKey and TpmPinStartupKey protector (`Add-TpmProtectorInternal`, BitLocker.psm1 lines 1448-1513). So the cmdlet replaces a TPM+PIN protector rather than failing, unless WMI itself refuses the add (the WMI page says at most one TPM-type protector). **Verified** by reading the source; the WMI behaviour is still a **Hypothesis** for the lab. 1.2.0 adds a TPM protector only when there is no TPM-type protector, so it never relies on this.
+- Version 1.1.0 (for reference): one file, `#Requires -Version 5.1 -RunAsAdministrator`. Does **not** use the OZO modules: it carries its own `Write-OZOProvider` (event log: "One Zero One" provider, falling back to Microsoft-Windows-PowerShell event 4100) and `Get-OZOPSArgumentList`. **Verified** (read 2026-12-04).
 - Flow: if running 32-bit on 64-bit Windows, re-launch in 64-bit PowerShell via `SysNative`; otherwise `OZOMain` validates (imports BitLocker and TrustedPlatformModule modules, runs `gpresult /scope computer /X` to a temp file, checks the named GPO is applied and not access-denied, Secure Boot unless `-SkipSecureBootCheck`, TPM ready), then handles the OS volume, then data volumes only if the OS volume is `FullyEncrypted`, then restarts if `-Restart`. **Verified**.
 - OS volume target state: TPM protector plus a recovery password backed up to AD. Data volume target: recovery password plus auto-unlock, backed up to AD. **Verified**.
 - Volume decisions use a `Switch -Wildcard` on the string "<DriveType> <VolumeType> <VolumeStatus> <ProtectionStatus>". **Verified**.
@@ -69,9 +87,32 @@ Data volume (only when the OS volume is `FullyEncrypted`, now and proposed):
 | in progress, suspended, wipe, locked | | | default | as the OS rows |
 | Removable DriveType | | | skip | skip |
 
+### State table as implemented in 1.2.0 (`Get-OZOVolumeAction`, `Invoke-OZOVolumeAction`)
+
+**Verified** by `Functions.Tests.ps1` ("the state table", one row each) and `Script.Tests.ps1` (whole runs). "Has protectors" means a recovery password and, for the OS volume, any TPM-type protector (Tpm, TpmPin, TpmStartupKey, TpmPinStartupKey). Checked in this order:
+
+| Condition | Action | What happens | Result |
+|---|---|---|---|
+| DriveType not `Fixed` | Skip | warning | 0 |
+| LockStatus `Locked`, or ProtectionStatus `Unknown` | Refuse | error, no change | 1 |
+| FullyDecrypted, OS, has protectors | PendingRestart | back up every RP | 3010, or restart with `-Restart` (exit 0) |
+| FullyDecrypted, otherwise | Encrypt | OS: add RP if none, back up, remove any TPM-type protector left from an earlier attempt (volume not encrypted), `Enable-BitLocker -TpmProtector`. Data: add RP if none, back up, `Encrypt`, auto-unlock | OS 3010 (or restart); data 0 |
+| FullyEncrypted or FullyEncryptedWipe*, protection Off, no protectors | Activate | add RP, back up, OS: add Tpm; `Resume-BitLocker`; data: auto-unlock | 0 |
+| same, protection Off, protectors present | Suspended | warning, no change, no backup | 0 |
+| same, protection On, has protectors | Compliant | back up every RP | 0 |
+| same, protection On, protectors missing | FixProtectors | add RP if none, back up (stop on failure), OS: add Tpm if no TPM-type; data: auto-unlock if off. Nothing removed | 0 |
+| EncryptionInProgress, has protectors | InProgress | log percentage, back up | 0 |
+| EncryptionInProgress, protectors missing | FixProtectors | as above | 0 |
+| EncryptionSuspended (paused) | ResumeEncryption | add missing protectors, back up, `ResumeConversion` | 0 |
+| DecryptionInProgress, DecryptionSuspended, anything else | Refuse | error, no change | 1 |
+
+Data volumes are processed only when the OS volume is FullyEncrypted (or wipe) and its step didn't fail; otherwise "OS volume is not encrypted; skipping encrypting fixed volumes." (warning, not a failure). Any `Failed` wins (exit 1); then any restart needed: under `-WhatIf` exit 0, with `-Restart` `Restart-OZOComputer` (30-second warning, `Restart-Computer -Force`; exit 0, or 1 if it fails; declined at `-Confirm` gives 3010), otherwise 3010. No OS volume found: exit 1. Folder mount points are skipped with a warning; volumes without a drive letter are skipped quietly.
+
 Deployment tools: Intune platform scripts time out after 30 minutes, retry three times on failure, and run **32-bit by default**, so the relaunch is the usual Intune path. **Verified** (https://learn.microsoft.com/intune/intune-service/apps/powershell-scripts). Other tools: Linny's review, section 3.
 
 ## Pitfalls and fixes
+
+The entries below describe version 1.1.0 (line numbers are 1.1.0's); all are fixed in 1.2.0, each with a test that fails on 1.1.0 (see "Verified runs"). General pitfalls are in `~/Git/Orchestrator/claude/knowledge/powershell-pitfalls.md`.
 
 - Secure Boot check (line 264) passes with Secure Boot off. **Verified** (see M1 answers).
 - `SupportsShouldProcess` declared (line 39), `ShouldProcess` never called. **Verified**. `-WhatIf` from `& script -WhatIf` (or the installed script name at a prompt) does **not** reach the BitLocker module's functions, so they really run; from `powershell.exe -File script -WhatIf` it does (5.1 sets a global `$WhatIfPreference`), and then the module's internal `Invoke-CimMethod` reads return nothing too. **Verified** on 5.1 with a fake script module (2026-12-12); that real `Get-BitLockerVolume` then goes blind is **Inferred** from its source.
@@ -91,4 +132,12 @@ Deployment tools: Intune platform scripts time out after 30 minutes, retry three
 
 ## Hypotheses to test
 
+- **Lab questions still open for 1.2.0** (none of these was run; the fakes encode the assumptions):
+  - What real `Get-BitLockerVolume` returns under a global `$WhatIfPreference` (the fake returns nothing; 1.2.0 turns the preference off either way).
+  - `ProtectionStatus` while the OS volume is `EncryptionInProgress` (the table doesn't depend on it, but logs show it).
+  - Whether `Enable-BitLocker -TpmProtector` on a FullyDecrypted OS volume really leaves it FullyDecrypted with Tpm + RP until the restart (the PendingRestart row), and what a failed hardware test leaves behind.
+  - Whether `Win32_EncryptableVolume.Encrypt` on a FullyDecrypted data volume with only a backed-up RP starts encryption under the lab GPO (it may require the GPO's AD backup first; the script backs up first).
+  - Whether `ResumeConversion` resumes encryption paused with `manage-bde -pause`.
+  - The real gpresult XML for a WMI-filtered and an invalid GPO (`FilterAllowed`, `IsValid` element names and values; the fake writes lowercase `true`/`false` like the real user-scope XML on this workstation).
+  - `Resume-BitLocker` on a clear-key device-encryption volume after adding RP and Tpm (the Activate row).
 - Lab: whether `-TpmProtector` on a `TpmPin` volume fails or replaces; whether decrypting data volumes clears the OS volume's auto-unlock keys; the lab VM's TPM and Secure Boot support; what `Get-BitLockerVolume` returns under a global `$WhatIfPreference`; whether a repeat `Backup-BitLockerKeyProtector` of the same protector adds another AD object.
