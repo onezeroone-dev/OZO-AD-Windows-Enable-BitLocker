@@ -24,7 +24,7 @@ See Microsoft's [Configure BitLocker](https://learn.microsoft.com/en-us/windows/
 ## Delegating Access to BitLocker Recovery Information in Active Directory
 BitLocker recovery information is stored in the corresponding AD computer object on the _BitLocker Recovery_ tab:
 
-<img src="BitLocker-Computer-Object-Recovery-Information.png" width="400" alt="The BitLocker Recovery tab of a computer object's Properties in Active Directory Users and Computers. It lists one recovery password by date added and password ID, and the Details box shows the 48-digit recovery password, the computer name, the date and the password ID.">
+<img src="BitLocker-Computer-Object-Recovery-Information.png" width="400" alt="The BitLocker Recovery tab of a computer object's Properties in Active Directory Users and Computers. It lists one recovery password by date added and password ID, and the Details box shows the recovery password, redacted here, then the computer name, the date and the password ID.">
 
 The _tab_ will appear for all _Active Directory Users and Computers_ users, however the _information on this tab_ will appear, by default, only for the members of the _Domain Admins_ group. You can delegate read access to this information to other users and groups to enable them to perform recovery operations.
 
