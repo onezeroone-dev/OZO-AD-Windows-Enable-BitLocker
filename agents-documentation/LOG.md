@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Contesta, third test audit: G1/D8 and G2-G6)
+
+- Official run at `31375f3`: 338 passed, 0 failed, 0 skipped, exit 0, 241 s (5.1.26100.9818, Pester 6.2.0, unelevated); PSSA 0. Verdict: **green and sound, with small gaps**.
+- A1-A6, A10 rerun: 7/7 killed, counts match Pshelly's. D8 mutants B1-B12: 7 killed; B1, B3 (marker for another drive), B7 (UTC), B8 (backup branch the fake can't reach), B9 (empty value) survived.
+- Gaps H1-H5 for Pshelly; H6 design note for D8 (a refused retry still clears the marker). Lab list in `reviews/contesta-audit-3-2026-12-13.md`.
+
 ## 2026-12-13 (Pshelly, Contesta's G2-G6)
 
 - G2: real `-Confirm` declines in child processes (each change wrapper returns Declined; whole-script C1-C4); N3 table rows for the FixProtectors TPM and auto-unlock steps. G3/G4: the fake refuses wrong CIM namespaces and undocumented or missing argument names. G5: S_FALSE from the AD backup names the GPO (D9, for the human to review). G6: renamed the leak tests and added positive controls (fake prints the password on request).
