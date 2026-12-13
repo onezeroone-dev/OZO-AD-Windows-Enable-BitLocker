@@ -1,8 +1,17 @@
 # Status: resume here
 
-Last handoff: 2026-12-04
+Last handoff: 2026-12-12
 
-The project is in **onboarding**: agents have read it for the first time and set up this folder. No code or project docs have been changed. This script **encrypts and decrypts disks and can force a restart**, so mistakes cost data access or leave machines unprotected. A first read found that the Secure Boot check likely passes when Secure Boot is off, that `-WhatIf` is accepted but not honoured, that some volumes are decrypted and left decrypted until a later run, and that there is **no automated test suite** (critical under the global testing standard).
+**Mid-cycle on 1.2.0, not released.** The human asked the consultant
+(2026-12-12) to bring this script up to standard independently, deciding
+questions and flagging them for review (D2). Done this session: M1 answers,
+Pshelly's M2 review, PaulBlart's security review and Linny's policy answers
+(`reviews/`); fix scope D3-D5; Pshelly's rewrite to plain functions and a
+182-test unit suite (version 1.2.0: never decrypts, fixes protectors in
+place, recovery passwords in no output stream, exit codes 0/1/3010, fixed
+32-bit relaunch); PaulBlart's second read (D6: N1-N4 to fix); Contesta's
+audit: **green with gaps**, 24 of 32 mutants killed, one code defect F1
+(`reviews/contesta-audit-2026-12-12.md`).
 
 ## Blocker
 
@@ -10,40 +19,43 @@ None.
 
 ## Next steps
 
-1. Read [plans/ozo-ad-windows-enable-bitlocker-onboarding-plan-1.md](plans/ozo-ad-windows-enable-bitlocker-onboarding-plan-1.md) and confirm its scope with the human.
-2. M1: answer the plan's section 1 questions, starting with what `Confirm-SecureBootUEFI` returns versus throws (Microsoft docs), and record them in KNOWLEDGE.md.
-3. M2: Pshelly's code review (plan section 2). Then ask Linny about the decrypt-and-re-encrypt policy and PaulBlart about the security posture (plan "Teammates").
-4. M4 alongside M2: the Pester suite (plan section 4), with every BitLocker, TPM and Secure Boot cmdlet mocked. Live tests only on the lab client VM, never the workstation.
-5. M3: Commela's documentation pass, including alt text on GUIDE.md's screenshots.
+1. **Pshelly, one job:** fix Contesta's F1 (`-WhatIf` exits 1 on an OS volume
+   with only a stray TPM protector; the "only protector" check runs before
+   `ShouldProcess`, script around :805-813), write her missing tests F2-F9
+   (F2 first: a D4 rule), then the D6 fixes N1-N4, each test first
+   (`reviews/security-review-2-2026-12-12.md` has the tests). N1 is the big
+   one: reach recovery passwords only through `Win32_EncryptableVolume` CIM.
+   Unit command and counts: KNOWLEDGE.md.
+2. **Contesta** re-audits after step 1 (her verdict covers 1.2.0 before D6).
+3. **Commela** (M3): help block (`.SYNOPSIS`, `.OUTPUTS`, WhatIf/Confirm),
+   README (title "OZ AD", example without `-SkipSecureBootCheck`), GUIDE.md
+   delegation section with PaulBlart's exact wording in his second review
+   (L2), alt text on every screenshot, README credits from the Contributors
+   list. **Lawra:** `.COPYRIGHT` line (GPL-2.0-only, holder and years),
+   `SECURITY.md` (house template, PaulBlart's three accepted-risk bullets),
+   and the recovery-password advisory replacing the CHANGELOG placeholder
+   (draft in PaulBlart's second review).
+4. Then `merge-release` (public repo: tag v1.2.0), the human publishes with
+   OZO-Publish-PowerShell 2.0.0, the consultant verifies
+   (`claude/knowledge/powershell-gallery-publishing.md`). Ask the human first
+   whether a lab run comes before release (step 5).
+5. **Lab (only when the human asks):** the fakes' assumptions in KNOWLEDGE.md
+   "Lab questions still open" (above all `-TpmProtector` on a TpmPin volume,
+   `Encrypt`/`ResumeConversion`, `GetHardwareTestStatus`, real gpresult XML
+   for a WMI-filtered GPO), N1 with module logging on, and the GUIDE.md
+   delegation right on the lab DC (Linny). The lab client probably already
+   has a vTPM and Secure Boot (Linny's policy review, item 6).
 
 ## Done but unverified
 
-- Nothing changed in code. The defects in the plan were found by reading only; none has been reproduced.
+- Every behaviour rests on mocked BitLocker, TPM and Secure Boot cmdlets; no
+  real run anywhere yet.
 
-## Open questions
+## Open questions (for the human to review)
 
-- Is decrypting a volume protected by other protectors (for example TPM+PIN) the intended behaviour, or should the script stop and report?
-- Which deployment tool runs it in practice, and what timeout does it apply? (Decryption waits can last hours.)
-- The README's release link points at `OZO-Windows-Enable-BitLocker`, not this repo's name. Was the repo renamed?
-
-## Found from another repo (2026-12-12)
-
-While fixing the same pattern in OZO-Windows-Event-Log-Provider-Setup
-(its DECISIONS D7), Pshelly read this script's 32-bit-to-64-bit relaunch
-(around line 584 of `ozo-ad-windows-enable-bitlocker.ps1`) and found, **by reading only (not tested here)**:
-
-- `Start-Process -Wait` without `-PassThru` drops the child's exit code, so
-  the parent ends with exit 0 whatever the child did.
-- The `powershell.exe` path is built from `$Env:windir`, which unelevated code can
-  redirect (PaulBlart's L2 in that repo); use the Windows API folder paths.
-- `-NonInteractive` is always passed, so `-Confirm` can never prompt in the
-  child.
-- `-WindowStyle Hidden` with `-NoNewWindow` probably hides the shared
-  console window (Inferred).
-- String parameter values are quoted naively when passed on.
-- No guard against a relaunch loop.
-
-The fixed, tested version to copy is in
-`OZO-Windows-Event-Log-Provider-Setup/ozo-windows-event-log-provider-setup.ps1`
-(the relaunch functions, tests R1-R5 and W64a-c). Add a failing test first,
-as for any bug fix.
+Every DECISIONS.md entry marked "For the human to review" (D4-D6), above
+all: no more decryption; TPM+PIN kept; suspended volumes left alone (Linny
+would resume count-0 suspensions); exit codes 0/1/3010 (Intune platform
+scripts treat 3010 as failure); 30-second `Restart-Computer` kept; version
+1.2.0 versus 2.0.0; whether to tell 1.0.0/1.1.0 operators to rotate recovery
+passwords.

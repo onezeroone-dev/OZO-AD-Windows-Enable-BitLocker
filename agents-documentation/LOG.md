@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-12 (consultant, independent cycle)
+
+- Agents: consultant, Pshelly (M1/M2 review, then fixes and suite), PaulBlart (security reviews 1 and 2), Linny (policy answers), Contesta (audit, entry above).
+- Fix scope D3-D6 decided by the consultant on the human's behalf (D2); version 1.2.0 on development, 182 unit tests, 0 PSScriptAnalyzer findings, 59 of 67 whole-script tests fail on 1.1.0.
+- Next: Pshelly fixes F1, Contesta's gaps and D6 N1-N4; Contesta re-audits; Commela and Lawra; merge-release.
+
 ## 2026-12-12 (Contesta, test audit of 1.2.0)
 
 - Official run at `83d4419` (script unchanged at `58bf2c5`): 182 passed, 0 failed, 0 skipped, exit 0, 248 s (5.1.26100, Pester 6.2.0, unelevated). Verdict: **green with gaps**.
