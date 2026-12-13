@@ -834,3 +834,43 @@ Describe "The fake CIM layer refuses what Windows refuses (G3, G4)" {
         { $null = Invoke-CimMethod -InputObject $Volume -MethodName "EnableKeyProtectors" -WhatIf:$false -Confirm:$false } | Should -Not -Throw
     }
 }
+
+Describe "Get-OZOKeyProtector: an empty GetKeyProtectors result (K1, J3)" {
+    It "returns no protectors and reads no protector type when Windows returns VolumeKeyProtectorID <Name>" -ForEach @(
+        @{ Name = "as null"; Ids = $null }
+        @{ Name = "as one empty string"; Ids = [String[]]@("") }
+    ) {
+        Mock Get-OZOVolumeProperty -ParameterFilter { $MethodName -eq "GetKeyProtectors" } -MockWith { [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $Ids } }
+        Mock Get-OZOVolumeProperty -ParameterFilter { $MethodName -eq "GetKeyProtectorType" } -MockWith { [PSCustomObject]@{ ReturnValue = [UInt32]0; KeyProtectorType = [UInt32]1 } }
+        @(Get-OZOKeyProtector -Volume ([PSCustomObject]@{ DriveLetter = "C:" })) | Should -BeNullOrEmpty
+        Should -Invoke Get-OZOVolumeProperty -ParameterFilter { $MethodName -eq "GetKeyProtectorType" } -Times 0 -Exactly
+    }
+}
+
+Describe "The fake allows one Tpm protector, beside any other TPM type, as Windows does (J4)" {
+    It "<Command> on a volume with <Existing> <Outcome>" -ForEach @(
+        @{ Command = "ProtectKeyWithTPM"; Existing = "TpmPin, RecoveryPassword"; Protectors = @("TpmPin", "RecoveryPassword"); Refused = $false; Outcome = "adds a Tpm" }
+        @{ Command = "ProtectKeyWithTPM"; Existing = "Tpm, RecoveryPassword"; Protectors = @("Tpm", "RecoveryPassword"); Refused = $true; Outcome = "is refused with FVE_E_PROTECTOR_EXISTS" }
+        @{ Command = "Enable-BitLocker -TpmProtector"; Existing = "TpmPin, RecoveryPassword"; Protectors = @("TpmPin", "RecoveryPassword"); Refused = $false; Outcome = "adds a Tpm" }
+        @{ Command = "Enable-BitLocker -TpmProtector"; Existing = "Tpm, RecoveryPassword"; Protectors = @("Tpm", "RecoveryPassword"); Refused = $true; Outcome = "is refused with FVE_E_PROTECTOR_EXISTS" }
+    ) {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors $Protectors)))
+        If ($Command -eq "ProtectKeyWithTPM") {
+            $Volume = @(Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume")[0]
+            $Return = (Invoke-CimMethod -InputObject $Volume -MethodName "ProtectKeyWithTPM" -Arguments @{ FriendlyName = $null; PlatformValidationProfile = $null } -WhatIf:$false -Confirm:$false).ReturnValue
+            $Expected = [UInt32]0; If ($Refused) { $Expected = [UInt32]2150694961 }
+            $Return | Should -Be $Expected
+        } Else {
+            $Errors = $null
+            $null = Enable-BitLocker -MountPoint "C:" -TpmProtector -WhatIf:$false -Confirm:$false -ErrorAction SilentlyContinue -ErrorVariable Errors
+            # Only the fake's own errors; in 5.1, -ErrorVariable also collects the StopUpstreamCommandsException that Select-Object -First raises inside the fake
+            $Fake = @($Errors | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.Exception.Message -like "Fake:*" } | ForEach-Object { $_.Exception.Message })
+            If ($Refused) { $Fake -join "`n" | Should -Match "0x80310031" } Else { $Fake | Should -BeNullOrEmpty }
+        }
+        # Either way the volume ends with exactly one Tpm: the new one beside the TpmPin, or the existing one alone
+        $Types = @((Get-OZOFakeMachineState).Volumes[0].KeyProtector | ForEach-Object { [String]$_.KeyProtectorType })
+        @($Types | Where-Object { $_ -eq "Tpm" }).Count | Should -Be 1
+        $Expected = $Protectors.Count + 1; If ($Refused) { $Expected = $Protectors.Count }
+        $Types.Count | Should -Be $Expected
+    }
+}

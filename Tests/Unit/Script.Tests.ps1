@@ -105,6 +105,13 @@ Describe "Volumes on a fake machine" {
             Get-OZOChildEvent | Should -Match "1001 .*C: is encrypted but BitLocker protection is suspended"
             $global:OZOCode | Should -Be 0
         }
+        It "N7d L1 (J1): a clear-key data volume with only an external key and auto-unlock on is activated: recovery password, backup, protection on; the external key is kept and no second one is added" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protection Off -Protectors @("ExternalKey") -AutoUnlock)))
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod D: ProtectKeyWithNumericalPassword", "Invoke-CimMethod D: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod D: EnableKeyProtectors")
+            Get-OZOChildEvent | Should -Match "1001 .*D: is encrypted with a clear key and is missing its protectors"
+            Get-OZOChildEvent | Should -Not -Match "D: is encrypted but BitLocker protection is suspended"
+            $global:OZOCode | Should -Be 0
+        }
         It "N8 a suspended data volume is left alone with a warning (MF1)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protection Off -Protectors @("RecoveryPassword", "ExternalKey") -AutoUnlock)))
             @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -BeNullOrEmpty

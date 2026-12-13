@@ -218,7 +218,8 @@ Function Enable-BitLocker {
     If (Test-FakeBLFail -Machine $Machine -Command "Enable-BitLocker" -Key @($MountPoint)) { Save-FakeBLMachine $Machine; Write-Error -Message ("Fake: enabling BitLocker on " + $MountPoint + " failed."); return }
     $Machine.Counter = [Int32]$Machine.Counter + 1
     If ($TpmProtector) {
-        If (@($Entry.KeyProtector | Where-Object { $script:TpmTypes -contains $_.KeyProtectorType }).Count -gt 0) { Save-FakeBLMachine $Machine; Write-Error -Message "Fake: FVE_E_PROTECTOR_EXISTS (0x80310031)."; return }
+        # The same rule as the CIM ProtectKeyWithTPM: at most one Tpm protector; a TpmPin beside it is allowed (AD lab, 2026-12-13)
+        If (@($Entry.KeyProtector | Where-Object { $_.KeyProtectorType -eq "Tpm" }).Count -gt 0) { Save-FakeBLMachine $Machine; Write-Error -Message "Fake: FVE_E_PROTECTOR_EXISTS (0x80310031)."; return }
         $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = ("{ENABLE-" + $Machine.Counter + "}"); KeyProtectorType = "Tpm"; RecoveryPassword = "" })
         # The operating system volume waits for the hardware test at the next restart; a data volume starts at once
         If ($Entry.VolumeType -ne "OperatingSystem") { $Entry.VolumeStatus = "EncryptionInProgress" }
