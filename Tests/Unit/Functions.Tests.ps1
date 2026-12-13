@@ -479,6 +479,25 @@ Describe "Invoke-OZOVolumeAction: a step declined at a -Confirm prompt stops tha
     }
 }
 
+Describe "Invoke-OZOVolumeAction: a failed hardware test (D8, H4)" {
+    # Windows documents that a failed test removes every protector, so the fake machine can't hold a recovery password with a Failed status (FAKE GUARD); the snapshot is edited by hand here to reach the backup branch. The lab decides whether the state is real.
+    It "HardwareTestFailed (<Test>) with a recovery password left backs it up, changes nothing else, and returns Failed" -ForEach @(
+        @{ Test = "Failed"; Message = "1002 .*C: failed the BitLocker hardware test" }
+        @{ Test = "None"; Message = "1002 .*C: most likely failed the BitLocker hardware test" }
+    ) {
+        $Snapshot = ConvertTo-OZOSnapshot -Arguments @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("RecoveryPassword"); HardwareTest = "None" }
+        $Snapshot.HardwareTest = $Test
+        Invoke-OZOVolumeAction -Volume $Snapshot -Action "HardwareTestFailed" | Should -Be "Failed"
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-1}")
+        Get-OZOEventText | Should -Match $Message
+    }
+    It "HardwareTestFailed with no protector left backs up nothing and returns Failed (guard)" {
+        $Snapshot = ConvertTo-OZOSnapshot -Arguments @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); HardwareTest = "Failed" }
+        Invoke-OZOVolumeAction -Volume $Snapshot -Action "HardwareTestFailed" | Should -Be "Failed"
+        Get-OZOCallList | Should -BeNullOrEmpty
+    }
+}
+
 Describe "Invoke-OZOEnableBitLocker: the restart's outcome (F4, D5)" {
     BeforeEach {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @())))
@@ -556,6 +575,10 @@ Describe "The hardware test marker's registry helpers (D8)" {
         Mock Get-ItemProperty { [PSCustomObject]@{ Other = 1 } }
         Get-OZOHardwareTestMarker | Should -BeNullOrEmpty
     }
+    It "Get-OZOHardwareTestMarker returns nothing when the volume value is empty (H3)" {
+        Mock Get-ItemProperty { [PSCustomObject]@{ HardwareTestVolume = ""; HardwareTestStarted = "2026-12-13T10:00:00Z" } }
+        Get-OZOHardwareTestMarker | Should -BeNullOrEmpty
+    }
     It "Get-OZOHardwareTestMarker throws when the key can't be read" {
         Mock Get-ItemProperty { throw [System.Security.SecurityException]::new("Requested registry access is not allowed.") }
         { Get-OZOHardwareTestMarker -ErrorAction Stop } | Should -Throw "*not allowed*"
@@ -569,6 +592,13 @@ Describe "The hardware test marker's registry helpers (D8)" {
         Mock Test-Path { $true }
         Set-OZOHardwareTestMarker -MountPoint "C:"
         Should -Invoke New-Item -Times 1 -Exactly
+    }
+    It "Set-OZOHardwareTestMarker writes the start time in UTC, not local time (H2; can't tell on a computer whose time zone is UTC)" {
+        Mock New-ItemProperty { $script:Written = $Value } -ParameterFilter { $Name -eq "HardwareTestStarted" }
+        $script:Written = $null
+        Set-OZOHardwareTestMarker -MountPoint "C:"
+        $Parsed = [DateTime]::ParseExact([String]$script:Written, "yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+        [Math]::Abs(($Parsed - [DateTime]::UtcNow).TotalMinutes) | Should -BeLessThan 5
     }
     It "Set-OZOHardwareTestMarker and Remove-OZOHardwareTestMarker change nothing under -WhatIf" {
         Set-OZOHardwareTestMarker -MountPoint "C:" -WhatIf
@@ -689,6 +719,7 @@ Describe "Write-OZOProvider (SF5)" {
 Describe "The change wrappers answer a No at a -Confirm prompt with Declined (N3, G2)" {
     # A real ShouldProcess decline can't be faked in-process, so each call runs in a child powershell.exe with -Confirm and its answers on stdin (Invoke-OZOWrapperChild).
     # Extra Yes answers follow the No, so a wrapper that carried on after the No would make a change, and the call list would show it.
+    # The answers are matched to the prompts by order alone. A missing or extra prompt shifts them and turns the result or call list red (never falsely green), so a wrapper that gains or loses a prompt must update its answer list.
     It "<Call> returns Declined and changes nothing" -ForEach @(
         @{ Call = 'Add-OZORecoveryPassword -MountPoint "C:"' }
         @{ Call = 'Backup-OZORecoveryPassword -MountPoint "C:"' }

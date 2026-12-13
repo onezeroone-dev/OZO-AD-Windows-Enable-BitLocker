@@ -262,11 +262,45 @@ Describe "Volumes on a fake machine" {
             @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
             Get-OZOChildEvent | Should -Match "1002 .*C: most likely failed the BitLocker hardware test.*-RetryHardwareTest"
         }
-        It "H8 -RetryHardwareTest clears the marker and starts the test again: exits 3010" {
+        It "H8 -RetryHardwareTest starts the test again and replaces the marker only once it has started, with no removal first: exits 3010 (H6, D10)" {
             Invoke-OZOSut -Machine (Get-OZOMarkedMachine) -Extra @("-RetryHardwareTest")
             $global:OZOCode | Should -Be 3010
             Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
-            @(Get-OZOChildMarkerCall) | Should -Be @("Remove", "Set C:")
+            @(Get-OZOChildMarkerCall) | Should -Be @("Set C:")
+            $global:OZOMachine.Marker.Started | Should -Not -Be "2026-12-13T10:00:00Z" -Because "the new test has a new start time"
+        }
+        It "H8b a refused retry keeps the marker: live Failed status with -RetryHardwareTest -Restart exits 1, no calls, no sleep (H5, H6, D10)" {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine -Volume @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); HardwareTest = "Failed" }) -Extra @("-RetryHardwareTest", "-Restart")
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            @(Get-OZOChildCall | Where-Object { $_ -like "Start-Sleep*" }) | Should -BeNullOrEmpty
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+            $global:OZOMachine.Marker.MountPoint | Should -Be "C:"
+            $global:OZOMachine.Marker.Started | Should -Be "2026-12-13T10:00:00Z"
+            Get-OZOChildEvent | Should -Match "1002 .*C: failed the BitLocker hardware test"
+        }
+        It "H8c a declined retry keeps the marker: -Confirm -RetryHardwareTest with No to the first step changes nothing, exits 0 (P7, H6, D10)" {
+            # Answer order: the first prompt is adding the recovery password; the Yes answers after the No would show a later step that ran anyway
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine) -Extra @("-Confirm", "-RetryHardwareTest") -Answer @("N", "Y", "Y", "Y", "Y", "Y")
+            $global:OZOCode | Should -Be 0
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+            $global:OZOMachine.Marker.MountPoint | Should -Be "C:"
+            Get-OZOChildEvent | Should -Match "1001 .*Stopped changing C:, because a step was declined\."
+        }
+        It "H8d a retry whose EncryptAfterHardwareTest fails keeps the marker: exits 1 (H6, D10)" {
+            $Machine = Get-OZOMarkedMachine
+            $Machine.Fail["Invoke-CimMethod-EncryptAfterHardwareTest"] = @("C:")
+            Invoke-OZOSut -Machine $Machine -Extra @("-RetryHardwareTest")
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+            $global:OZOMachine.Marker.MountPoint | Should -Be "C:"
+        }
+        It "H8e a retry on an OS volume found encrypted removes the marker: exits 0 (D10)" {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine -Volume @{}) -Extra @("-RetryHardwareTest")
+            $global:OZOCode | Should -Be 0
+            @(Get-OZOChildMarkerCall) | Should -Be @("Remove")
+            $global:OZOMachine.Marker | Should -BeNullOrEmpty
         }
         It "H9 -RetryHardwareTest -WhatIf keeps the marker, reports the steps and exits 0" {
             Invoke-OZOSut -Machine (Get-OZOMarkedMachine) -Extra @("-RetryHardwareTest", "-WhatIf")
@@ -324,11 +358,34 @@ Describe "Volumes on a fake machine" {
             Invoke-OZOSut -Machine (Invoke-OZOFakeRestart -Machine $global:OZOMachine) -Extra @("-RetryHardwareTest")
             $global:OZOCode | Should -Be 3010
             Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
+            @(Get-OZOChildMarkerCall) | Should -Be @("Set C:")
             # Run 5: the test passed; encryption is under way and the marker goes
             Invoke-OZOSut -Machine (Invoke-OZOFakeRestart -Machine $global:OZOMachine -HardwareTest Pass)
             $global:OZOCode | Should -Be 0
             $global:OZOMachine.Marker | Should -BeNullOrEmpty
             @(Get-OZOChildMarkerCall) | Should -Be @("Remove")
+        }
+        It "H15 a marker for another drive is ignored: C: unencrypted with no protectors starts the test, overwrites the marker for C: and exits 3010 (H1, B1)" {
+            $Machine = Get-OZOMarkedMachine
+            $Machine.Marker = @{ MountPoint = "D:"; Started = "2026-12-13T10:00:00Z" }
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
+            @(Get-OZOChildMarkerCall) | Should -Be @("Set C:")
+        }
+        It "H16 a marker for another drive is kept: a compliant machine exits 0 and doesn't touch it (H1, B3)" {
+            $Machine = New-OZOFakeMachine
+            $Machine.Marker = @{ MountPoint = "D:"; Started = "2026-12-13T10:00:00Z" }
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 0
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+            $global:OZOMachine.Marker.MountPoint | Should -Be "D:"
+        }
+        It "H17 a marker with some protector left (a recovery password) is not a failed test: encrypts, rewrites the marker and exits 3010 (H7, B2)" {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine -Volume @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("RecoveryPassword"); HardwareTest = "None" })
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EncryptAfterHardwareTest")
+            @(Get-OZOChildMarkerCall) | Should -Be @("Set C:")
         }
     }
 
@@ -513,6 +570,7 @@ Describe "Recovery passwords never enter PowerShell, so module logging can't rec
 
 Describe "Answers at a -Confirm prompt (N3, G2)" {
     # The child runs without -NonInteractive, with its answers on stdin. Extra Yes answers follow each No, so a step that carried on after the No would make a change.
+    # The answers are matched to the prompts by order alone. A missing or extra prompt shifts them and turns the exact call lists red (never falsely green), so a change that adds or removes a prompt must update these lists (and H8c above, and the wrapper tests in Functions.Tests.ps1).
     It "C1 No to adding the recovery password: nothing changes, the volume stops with a warning, exits 0" {
         Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-Confirm") -Answer @("N", "Y", "Y", "Y", "Y", "Y")
         @(Get-OZOChildCall) | Should -BeNullOrEmpty

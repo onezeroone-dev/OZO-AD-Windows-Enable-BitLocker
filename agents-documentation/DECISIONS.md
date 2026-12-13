@@ -186,7 +186,8 @@ Decided, favouring fixing now, test first:
   complete.
 - **Retrying is opt-in:** a new switch `-RetryHardwareTest` clears the marker
   and starts again, after the operator has fixed the cause (usually the
-  TPM or boot order). Without it, nothing loops.
+  TPM or boot order). Without it, nothing loops. (Superseded by D10: the
+  switch ignores the marker, which is replaced only once the test starts.)
 - The real states are lab questions (Contesta's list, item 1); the lab run
   confirms or corrects this before release.
 
@@ -200,7 +201,8 @@ killed). Details she decided, accepted by the consultant:
   with a marker and some protector goes to Encrypt, which writes the marker
   again.
 - A marker for another mount point is ignored and kept; `-RetryHardwareTest`
-  clears it.
+  clears it. (Superseded by D10: it is replaced only when the test starts on
+  the OS volume.)
 - Under `-WhatIf`, `-RetryHardwareTest` logs the retry but keeps the marker.
 - Marker values: `HardwareTestVolume` and `HardwareTestStarted` (UTC). A
   failed marker write after encryption starts is a warning; the volume still
@@ -230,3 +232,35 @@ GPO isn't named by `-GPOName` in the text, because the function is shared
 and doesn't see the parameter; the operator knows which GPO they passed.
 Whether a real computer returns 1 here is still a lab question (Contesta's
 second audit, lab item 5).
+
+## D10: A refused retry keeps the hardware-test marker (2026-12-13, consultant; for the human to review)
+
+Contesta's third audit (H6, probes P1 and P7): `-RetryHardwareTest` removed
+the D8 marker at the start of the run, before anything else. So a retry that
+didn't start anything (a live Failed status, which blocks until the restart,
+or every step declined at `-Confirm`) still used up the operator's opt-in,
+and the next plain run started the hardware test again without being asked.
+
+Decided (consultant), favouring fixing now, test first:
+
+- The marker goes only when encryption really proceeds: replaced when
+  `EncryptAfterHardwareTest` succeeds, removed when the OS volume is found
+  encrypting or encrypted. Never under `-WhatIf`, never after a declined or
+  failed step, never while Windows still reports the failed test.
+- This supersedes D8's "`-RetryHardwareTest` clears it" (for the marker of
+  the OS volume and of another drive alike: another drive's marker is now
+  replaced only when the test starts on the OS volume).
+
+Implemented by Pshelly: `Invoke-OZOEnableBitLocker` no longer calls
+`Remove-OZOHardwareTestMarker` for a retry. It always reads the marker; a
+retry only stops it counting as a started test (`$Started`), while the
+removal for an encrypted volume still uses it (`$Recorded`). The replacement
+needs no new code: `Enable-OZOBitLocker` already writes the marker right
+after `EncryptAfterHardwareTest` succeeds, inside its own `ShouldProcess`,
+and `New-ItemProperty -Force` overwrites both values. That is the one point
+where a new test really starts, so it can't fire on a decline, a failure or
+`-WhatIf`. A side benefit: if that write fails after a retry, the old marker
+for the same volume stays, so a second failure is still caught (before, the
+early removal left no marker at all). Operator-visible change: the retry's
+information event (text in LOG.md and the "For Commela" note of this
+session) and the help for `-RetryHardwareTest`.

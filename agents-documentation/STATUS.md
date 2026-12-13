@@ -17,7 +17,11 @@ G1 mutants killed). Contesta hasn't audited the G1 change yet. Later the
 same day Pshelly closed Contesta's G2-G6 (step 1 below): suite **338 passed,
 0 failed** on 5.1 (366 s; PSSA 0); her A1-A6 and A10 all survived the old
 suite and are all killed now. G5 changed the S_FALSE backup error (D9, for
-the human to review).
+the human to review). Contesta's third audit (step 2, done): **green and sound,
+with small gaps** (H1-H8; 5 of her 12 D8 mutants survived). Pshelly closed
+them the same day: suite **350 passed, 0 failed** on 5.1 (236 s; PSSA 0),
+B1, B3, B7, B8, B9 all killed, and D10 (for the human to review): a refused
+or declined `-RetryHardwareTest` keeps the hardware-test marker.
 
 ## Blocker
 
@@ -35,9 +39,14 @@ None.
    as the likely cause (A6); G6 rename or give a real positive control to
    `Functions.Tests.ps1` ~:274-283 and `Script.Tests.ps1` ~:366-377. Re-check
    A1-A6 and A10 in temp copies. Unit command: KNOWLEDGE.md.
-2. **Contesta** re-audits (third audit): G1/D8 and G2-G6.
+2. **Done (2026-12-13):** Contesta's third audit (`reviews/contesta-audit-3-2026-12-13.md`):
+   green and sound, with small gaps, 338/338. Pshelly then closed H1-H8 (H9
+   needs nothing): 12 new tests, suite 350/350, B1, B3, B7, B8, B9 killed; H6
+   became D10. These tests aren't audited by Contesta yet; her next official
+   run (before the merge) covers them.
 3. **Commela** (M3): help block (`.SYNOPSIS`, `.OUTPUTS`, WhatIf/Confirm,
-   `.PARAMETER RetryHardwareTest`, the two HardwareTestFailed messages, the
+   `.PARAMETER RetryHardwareTest` (reworded for D10), the retry event (D10,
+   LOG.md), the two HardwareTestFailed messages, the
    long CHANGELOG 1.2.0 row), README (title "OZ AD", example without
    `-SkipSecureBootCheck`, `-RetryHardwareTest`, hardware-test exit 1, "no
    BitLocker module commands"), GUIDE.md delegation section with PaulBlart's
@@ -50,8 +59,9 @@ None.
 4. **Lab run (the human allowed the AD lab, 2026-12-13).** The AD lab was being
    rebuilt from 2026-12-13 by the OZO Lab session; the new client has Secure
    Boot and a vTPM. Check `claude/global-projects/ozo-lab/STATUS.md` or ask
-   that session it's usable before starting. Linny with Pshelly: Contesta's
-   lab list (second audit, "For a lab run": real post-failure state and after
+   that session it's usable before starting. **Next.** Linny with Pshelly:
+   Contesta's third audit, "For the lab run" items 1-6 (supersedes and
+   includes her second audit's list), and the second audit's ("For a lab run": real post-failure state and after
    one more restart, GetKeyProtectors on a never-encrypted volume,
    ProtectKeyWithTPM next to TpmPin, EncryptAfterHardwareTest without
    PrepareVolumeEx, S_FALSE backup, unknown CIM argument names,
@@ -71,10 +81,11 @@ None.
 
 ## Open questions (for the human to review)
 
-DECISIONS.md D4-D8 ("For the human to review"), above all: no more
+DECISIONS.md D4-D10 ("For the human to review"), above all: no more
 decryption; TPM+PIN kept; suspended volumes left alone; exit codes 0/1/3010
 (Intune treats 3010 as failure); 30-second restart kept; 1.2.0 versus 2.0.0;
 telling 1.0.0/1.1.0 operators to rotate recovery passwords; D7 (a declined
 step stops that volume; error texts now quote CIM return codes); D8 (a failed
 hardware test stops for good until `-RetryHardwareTest`; a registry marker
-under `HKLM:\SOFTWARE\OneZeroOne\`).
+under `HKLM:\SOFTWARE\OneZeroOne\`); D9 (the S_FALSE backup error names the
+GPO); D10 (a refused or declined retry keeps the marker).

@@ -2,6 +2,13 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Pshelly, Contesta's H1-H8 and D10)
+
+- D10 (consultant, for the human to review): a refused, declined, failed or simulated `-RetryHardwareTest` keeps the marker; it is replaced when `EncryptAfterHardwareTest` succeeds, removed when the OS volume is found encrypted. The early `Remove-OZOHardwareTestMarker` for a retry is gone.
+- Retry event (1000) now reads: "Retrying the BitLocker hardware test, as asked; ignoring the record of the earlier test, which is replaced once the test starts again." (was "...; clearing the record of the earlier test."). The warning "Unable to clear the record of the earlier BitLocker hardware test; retrying anyway." no longer exists. Help for `-RetryHardwareTest` updated.
+- Tests: H1 (H15, H16), H2 (UTC), H3 (empty value), H4 (in-process backup branch, kept), H5/H6 (H8b-H8e), H7 (H17), H8 (answer-order comments). Suite 338 -> **350 passed**, 0 failed, 5.1, 236 s; PSSA 0. Mutants B1, B3, B7, B8, B9: 5/5 killed.
+- Next: lab run (Linny with Pshelly); Commela gets the new retry texts.
+
 ## 2026-12-13 (Contesta, third test audit: G1/D8 and G2-G6)
 
 - Official run at `31375f3`: 338 passed, 0 failed, 0 skipped, exit 0, 241 s (5.1.26100.9818, Pester 6.2.0, unelevated); PSSA 0. Verdict: **green and sound, with small gaps**.

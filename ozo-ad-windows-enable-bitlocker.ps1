@@ -36,7 +36,7 @@
     .PARAMETER SkipSecureBootCheck
     By default, the script will proceed only if Secure Boot is on, however, Secure Boot is not a strict requirement for enabling BitLocker. Specifying this parameter will allow the script to continue even if Secure Boot is off.
     .PARAMETER RetryHardwareTest
-    Starts encrypting the operating system volume again after an earlier BitLocker hardware test failed. Use it once you have fixed the cause, which is usually the TPM or the firmware settings, such as the boot order. It clears the script's record of the earlier test. While Windows still reports the failed test (until the next restart), the script still reports the failure and changes nothing.
+    Starts encrypting the operating system volume again after an earlier BitLocker hardware test failed. Use it once you have fixed the cause, which is usually the TPM or the firmware settings, such as the boot order. The script's record of the earlier test is replaced only once the test starts again; when nothing starts (Windows still reports the failed test, you decline a step at a Confirm prompt, you use WhatIf, or a step fails), the record stays, so a later run without RetryHardwareTest still reports the failure. While Windows still reports the failed test (until the next restart), the script still reports the failure and changes nothing.
     .PARAMETER WhatIf
     Shows what the script would change, without changing anything. The script still reads the Group Policy results, Secure Boot, the TPM and the volumes, and logs its messages.
     .PARAMETER Confirm
@@ -1708,7 +1708,7 @@ Function Invoke-OZOEnableBitLocker {
         .PARAMETER SkipSecureBootCheck
         Specifies whether to skip the Secure Boot check.
         .PARAMETER RetryHardwareTest
-        Specifies whether to clear the record of an earlier hardware test and ignore it.
+        Specifies whether to ignore the record of an earlier hardware test. The record is kept until the test starts again, when Enable-OZOBitLocker replaces it.
     #>
     # Parameters
     [CmdletBinding()]
@@ -1754,35 +1754,29 @@ Function Invoke-OZOEnableBitLocker {
     $Marker = $null
     # Determine if the operator asked to retry the hardware test
     If ($RetryHardwareTest -eq $true) {
-        # Retry; try to clear the record, which is then ignored either way
-        Write-OZOProvider -Message "Retrying the BitLocker hardware test, as asked; clearing the record of the earlier test." -Level "Information"
-        Try {
-            Remove-OZOHardwareTestMarker -Confirm:$false -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure; warn and carry on
-            Write-OZOProvider -Message ("Unable to clear the record of the earlier BitLocker hardware test; retrying anyway. " + $_.Exception.Message) -Level "Warning"
-        }
-    } Else {
-        # No retry; try to read the record
-        Try {
-            $Marker = Get-OZOHardwareTestMarker -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure; treat it as absent, so a first-time enable isn't blocked, and warn
-            Write-OZOProvider -Message ("Unable to read the record of an earlier BitLocker hardware test; carrying on as if there is none. " + $_.Exception.Message) -Level "Warning"
-        }
+        # Retry; the record is ignored, but kept until the test really starts again (Enable-OZOBitLocker then replaces it), so a retry that is refused, declined or only simulated doesn't use up the operator's opt-in
+        Write-OZOProvider -Message "Retrying the BitLocker hardware test, as asked; ignoring the record of the earlier test, which is replaced once the test starts again." -Level "Information"
+    }
+    # Try to read the record; it is still needed with a retry, to remove it when the volume is found encrypted
+    Try {
+        $Marker = Get-OZOHardwareTestMarker -ErrorAction Stop
+        # Success
+    } Catch {
+        # Failure; treat it as absent, so a first-time enable isn't blocked, and warn
+        Write-OZOProvider -Message ("Unable to read the record of an earlier BitLocker hardware test; carrying on as if there is none. " + $_.Exception.Message) -Level "Warning"
     }
     # Control variable; each volume's result
     [System.Collections.Generic.List[String]] $Results = @()
     [Boolean] $OSReady = $true
     # Iterate over the operating system volumes
     ForEach ($Volume in $OSVolumes) {
-        [Boolean] $Started = ($null -ne $Marker -and [String]$Marker.MountPoint -eq [String]$Volume.MountPoint)
+        # The record is for this volume; it counts as a started test unless the operator asked to retry
+        [Boolean] $Recorded = ($null -ne $Marker -and [String]$Marker.MountPoint -eq [String]$Volume.MountPoint)
+        [Boolean] $Started = ($Recorded -eq $true -and $RetryHardwareTest -eq $false)
         [String] $Result = Invoke-OZOVolumeAction -Volume $Volume -Action (Get-OZOVolumeAction -Volume $Volume -HardwareTestStarted $Started)
         $Results.Add($Result)
         # Determine if an earlier run's record is for this volume and encryption is now under way or complete; the record is no longer needed
-        If ($Started -eq $true -and @("EncryptionInProgress", "EncryptionSuspended", "FullyEncrypted", "FullyEncryptedWipeInProgress", "FullyEncryptedWipeSuspended") -contains $Volume.VolumeStatus) {
+        If ($Recorded -eq $true -and @("EncryptionInProgress", "EncryptionSuspended", "FullyEncrypted", "FullyEncryptedWipeInProgress", "FullyEncryptedWipeSuspended") -contains $Volume.VolumeStatus) {
             # Try to remove the record
             Try {
                 Remove-OZOHardwareTestMarker -Confirm:$false -ErrorAction Stop
