@@ -26,7 +26,7 @@
 
     The operating system volume gets a TPM protector and a recovery password; any TPM-type protector (TPM, TPM and PIN, TPM and startup key, TPM and PIN and startup key) is accepted. Data volumes get a recovery password and automatic unlocking, and are processed only once the operating system volume is fully encrypted. Every recovery password is backed up to Active Directory on every run. Missing protectors are added to an encrypted volume in place: the script never decrypts a volume and never suspends BitLocker. A volume whose BitLocker protection is suspended is left alone with a warning. A volume that is encrypted with a clear key and no protectors (Windows device encryption waiting for activation) is activated. Paused encryption is resumed. A volume that is decrypting, is locked, or is in an unknown state is reported as a failure.
 
-    Starting encryption of the operating system volume needs a restart, for the BitLocker hardware test. The script restarts the computer only when that restart is needed and the Restart parameter is given; otherwise it exits with 3010. If the hardware test failed, the script reports a failure and doesn't restart the computer for it.
+    Starting encryption of the operating system volume needs a restart, for the BitLocker hardware test. The script restarts the computer only when that restart is needed and the Restart parameter is given; otherwise it exits with 3010. If the hardware test failed, the script reports a failure, changes nothing and doesn't restart the computer for it. Windows removes every key protector when the test fails and clears the failed status at the next restart, so when the script starts the test it records the volume and the time (UTC) under HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker. A later run that finds the operating system volume still unencrypted, with no key protectors, treats the test as failed. The record is removed once encryption is under way or complete. To try again after fixing the cause, use the RetryHardwareTest parameter.
 
     The script reads and changes volumes through the Win32_EncryptableVolume WMI class rather than through the BitLocker module's commands, so no recovery password ever passes through PowerShell, where module logging would record it.
     .PARAMETER GPOName
@@ -35,6 +35,8 @@
     Restarts the computer, 30 seconds after a warning, when the operating system volume needs a restart for the BitLocker hardware test before it starts encrypting. When no restart is needed, the script doesn't restart the computer.
     .PARAMETER SkipSecureBootCheck
     By default, the script will proceed only if Secure Boot is on, however, Secure Boot is not a strict requirement for enabling BitLocker. Specifying this parameter will allow the script to continue even if Secure Boot is off.
+    .PARAMETER RetryHardwareTest
+    Starts encrypting the operating system volume again after an earlier BitLocker hardware test failed. Use it once you have fixed the cause, which is usually the TPM or the firmware settings, such as the boot order. It clears the script's record of the earlier test. While Windows still reports the failed test (until the next restart), the script still reports the failure and changes nothing.
     .PARAMETER WhatIf
     Shows what the script would change, without changing anything. The script still reads the Group Policy results, Secure Boot, the TPM and the volumes, and logs its messages.
     .PARAMETER Confirm
@@ -59,7 +61,8 @@
 Param (
     [Parameter(Mandatory = $true, HelpMessage = "BitLocker settings GPO name")][String]$GPOName,
     [Parameter(Mandatory = $false, HelpMessage = "Restarts the computer when the BitLocker hardware test needs a restart")][Switch]$Restart,
-    [Parameter(Mandatory = $false, HelpMessage = "Disables checking if Secure Boot is on")][Switch]$SkipSecureBootCheck
+    [Parameter(Mandatory = $false, HelpMessage = "Disables checking if Secure Boot is on")][Switch]$SkipSecureBootCheck,
+    [Parameter(Mandatory = $false, HelpMessage = "Starts the BitLocker hardware test again after it failed")][Switch]$RetryHardwareTest
 )
 # Use strict mode to catch uninitialized variables and missing properties
 Set-StrictMode -Version Latest
@@ -152,7 +155,7 @@ Function Get-OZORelaunchArgument {
         .SYNOPSIS
         Builds the command line that runs this script again in 64-bit Windows PowerShell, with the same parameters.
         .DESCRIPTION
-        Passes on -GPOName, quoted so that the child reads it back unchanged, and -Restart, -SkipSecureBootCheck, -WhatIf, -Confirm, -Verbose and -Debug when they are set; a switch set to false is the default, so it is left out. Passes on -NonInteractive when this host was started with it.
+        Passes on -GPOName, quoted so that the child reads it back unchanged, and -Restart, -SkipSecureBootCheck, -RetryHardwareTest, -WhatIf, -Confirm, -Verbose and -Debug when they are set; a switch set to false is the default, so it is left out. Passes on -NonInteractive when this host was started with it.
         .PARAMETER ScriptPath
         Specifies the full path of this script.
         .PARAMETER BoundParameters
@@ -185,7 +188,7 @@ Function Get-OZORelaunchArgument {
         $Arguments.Add((ConvertTo-OZOQuotedArgument -Value ([String]$BoundParameters["GPOName"])))
     }
     # Iterate over the switches this script passes on
-    ForEach ($Name in @("Restart", "SkipSecureBootCheck", "WhatIf", "Confirm", "Verbose", "Debug")) {
+    ForEach ($Name in @("Restart", "SkipSecureBootCheck", "RetryHardwareTest", "WhatIf", "Confirm", "Verbose", "Debug")) {
         # Determine if the switch is set
         If ($BoundParameters.ContainsKey($Name) -eq $true -and [Boolean]$BoundParameters[$Name] -eq $true) {
             # Switch is set; pass it on
@@ -855,21 +858,106 @@ Function Get-OZOBitLockerVolume {
     }
 }
 
+# Get-OZOHardwareTestMarker function
+Function Get-OZOHardwareTestMarker {
+    <#
+        .SYNOPSIS
+        Reads the record this script keeps when it starts the BitLocker hardware test, and returns it with MountPoint and Started (UTC), or nothing when there is none. Throws when it can't be read.
+        .DESCRIPTION
+        The record is the HardwareTestVolume and HardwareTestStarted values under HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    Param ()
+    [String] $Key = "HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker"
+    # Determine if the key doesn't exist
+    If ((Test-Path -LiteralPath $Key -PathType Container) -eq $false) {
+        return $null
+    }
+    $Values = Get-ItemProperty -LiteralPath $Key -ErrorAction Stop
+    # Determine if no volume is recorded
+    If ($null -eq $Values.PSObject.Properties["HardwareTestVolume"] -or [String]::IsNullOrEmpty([String]$Values.HardwareTestVolume) -eq $true) {
+        return $null
+    }
+    [String] $Started = ""
+    # Determine if the start time is recorded
+    If ($null -ne $Values.PSObject.Properties["HardwareTestStarted"]) {
+        $Started = [String]$Values.HardwareTestStarted
+    }
+    return [PSCustomObject]@{ MountPoint = [String]$Values.HardwareTestVolume; Started = $Started }
+}
+
+# Set-OZOHardwareTestMarker function
+Function Set-OZOHardwareTestMarker {
+    <#
+        .SYNOPSIS
+        Records that this script started the BitLocker hardware test on a volume, with the time (UTC). Throws when it can't be written.
+        .DESCRIPTION
+        Writes HardwareTestVolume and HardwareTestStarted under HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker, creating the key only when it's missing (New-Item -Force on an existing key would remove its values).
+        .PARAMETER MountPoint
+        Specifies the volume's drive letter.
+    #>
+    # Parameters
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    Param (
+        [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
+    )
+    [String] $Key = "HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker"
+    # Determine if the operator agrees (honours -WhatIf and -Confirm)
+    If ($PSCmdlet.ShouldProcess($Key, "Record the start of the BitLocker hardware test on " + $MountPoint) -eq $false) { return }
+    # Determine if the key doesn't exist
+    If ((Test-Path -LiteralPath $Key -PathType Container) -eq $false) {
+        $null = New-Item -Path $Key -Force -WhatIf:$false -Confirm:$false -ErrorAction Stop
+    }
+    $null = New-ItemProperty -LiteralPath $Key -Name "HardwareTestVolume" -Value $MountPoint -PropertyType String -Force -WhatIf:$false -Confirm:$false -ErrorAction Stop
+    $null = New-ItemProperty -LiteralPath $Key -Name "HardwareTestStarted" -Value ([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)) -PropertyType String -Force -WhatIf:$false -Confirm:$false -ErrorAction Stop
+}
+
+# Remove-OZOHardwareTestMarker function
+Function Remove-OZOHardwareTestMarker {
+    <#
+        .SYNOPSIS
+        Removes the record of a started BitLocker hardware test, if there is one. Throws when it can't be removed.
+    #>
+    # Parameters
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    Param ()
+    [String] $Key = "HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker"
+    # Determine if the operator agrees (honours -WhatIf and -Confirm)
+    If ($PSCmdlet.ShouldProcess($Key, "Remove the record of the BitLocker hardware test") -eq $false) { return }
+    # Determine if the key doesn't exist
+    If ((Test-Path -LiteralPath $Key -PathType Container) -eq $false) {
+        return
+    }
+    $Values = Get-ItemProperty -LiteralPath $Key -ErrorAction Stop
+    # Iterate over the record's values
+    ForEach ($Name in @("HardwareTestVolume", "HardwareTestStarted")) {
+        # Determine if the value exists
+        If ($null -ne $Values.PSObject.Properties[$Name]) {
+            Remove-ItemProperty -LiteralPath $Key -Name $Name -WhatIf:$false -Confirm:$false -ErrorAction Stop
+        }
+    }
+}
+
 # Get-OZOVolumeAction function
 Function Get-OZOVolumeAction {
     <#
         .SYNOPSIS
         Decides what to do with one volume, from its snapshot. Changes nothing.
         .DESCRIPTION
-        Returns one of: Skip (not a fixed volume), Refuse (locked, decrypting or unknown), Encrypt, PendingRestart (protectors in place, waiting for the hardware-test restart), HardwareTestFailed (protectors in place, the hardware test failed), Compliant, FixProtectors (encrypted, protectors missing), Activate (clear key, no protectors), Suspended (protection suspended, protectors present), InProgress (encrypting, protectors in place) or ResumeEncryption (encryption paused). The operating system volume needs a recovery password and any TPM-type protector; a data volume needs a recovery password. An unencrypted operating system volume with its protectors but no hardware test pending is encrypted again: Enable-BitLocker never finished.
+        Returns one of: Skip (not a fixed volume), Refuse (locked, decrypting or unknown), Encrypt, PendingRestart (protectors in place, waiting for the hardware-test restart), HardwareTestFailed (operating system volume not encrypted and the hardware test failed, or, with no key protectors left, an earlier run started it), Compliant, FixProtectors (encrypted, protectors missing), Activate (clear key, no protectors), Suspended (protection suspended, protectors present), InProgress (encrypting, protectors in place) or ResumeEncryption (encryption paused). The operating system volume needs a recovery password and any TPM-type protector; a data volume needs a recovery password. An unencrypted operating system volume with its protectors but no hardware test pending is encrypted again: Enable-BitLocker never finished.
         .PARAMETER Volume
         Specifies the volume's snapshot from Get-OZOBitLockerVolume.
+        .PARAMETER HardwareTestStarted
+        Specifies that an earlier run started the hardware test on this volume (the record Set-OZOHardwareTestMarker writes).
     #>
     # Parameters
     [CmdletBinding()]
     [OutputType([String])]
     Param (
-        [Parameter(Mandatory = $true)][PSCustomObject] $Volume
+        [Parameter(Mandatory = $true)][PSCustomObject] $Volume,
+        [Parameter(Mandatory = $false)][Boolean] $HardwareTestStarted = $false
     )
     # Read the protector types
     [String[]] $Types = @($Volume.Protectors | Where-Object { $null -ne $_ } | ForEach-Object { [String]$_.Type })
@@ -889,18 +977,25 @@ Function Get-OZOVolumeAction {
     # Switch on the volume status
     Switch ($Volume.VolumeStatus) {
         "FullyDecrypted" {
-            # Determine if the operating system volume already has its protectors
-            If ($IsOS -eq $true -and $HasProtectors -eq $true) {
-                # Determine if the hardware test failed
+            # Determine if this is the operating system volume
+            If ($IsOS -eq $true) {
+                # Determine if the hardware test failed; Windows then removes every key protector, so this comes before the protectors
                 If ($Volume.HardwareTest -eq "Failed") {
                     return "HardwareTestFailed"
                 }
-                # Determine if no hardware test is pending; encryption was never started, so start it
-                If ($Volume.HardwareTest -eq "None") {
-                    return "Encrypt"
+                # Determine if an earlier run started the hardware test and no key protector is left; Windows clears the failed status at the next restart, so the record tells
+                If ($HardwareTestStarted -eq $true -and $Types.Count -eq 0) {
+                    return "HardwareTestFailed"
                 }
-                # Hardware test pending (or its status unknown); waiting for the restart
-                return "PendingRestart"
+                # Determine if the volume already has its protectors
+                If ($HasProtectors -eq $true) {
+                    # Determine if no hardware test is pending; encryption was never started, so start it
+                    If ($Volume.HardwareTest -eq "None") {
+                        return "Encrypt"
+                    }
+                    # Hardware test pending (or its status unknown); waiting for the restart
+                    return "PendingRestart"
+                }
             }
             return "Encrypt"
         }
@@ -1195,7 +1290,7 @@ Function Enable-OZOBitLocker {
         .SYNOPSIS
         Enables BitLocker on the operating system volume with a TPM protector; encryption starts after the hardware-test restart. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
         .DESCRIPTION
-        Adds a TPM protector when the volume has no TPM-type protector, then calls EncryptAfterHardwareTest, as Enable-BitLocker -TpmProtector does, without passing any recovery password through PowerShell.
+        Adds a TPM protector when the volume has no TPM-type protector, then calls EncryptAfterHardwareTest, as Enable-BitLocker -TpmProtector does, without passing any recovery password through PowerShell. Then records that the hardware test was started (Set-OZOHardwareTestMarker); when that fails, it warns and still returns Done.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
     #>
@@ -1218,6 +1313,14 @@ Function Enable-OZOBitLocker {
         }
         # Start encryption after the hardware test, with the default encryption method
         $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "EncryptAfterHardwareTest" -Arguments @{ EncryptionMethod = [UInt32]0; EncryptionFlags = [UInt32]0 }
+        # Try to record that the hardware test was started; if it fails, Windows removes the protectors and the restart clears the failed status, so a later run can't tell and would start it again
+        Try {
+            Set-OZOHardwareTestMarker -MountPoint $MountPoint -WhatIf:$false -Confirm:$false -ErrorAction Stop
+            # Success
+        } Catch {
+            # Failure; warn and carry on, since BitLocker is enabled
+            Write-OZOProvider -Message ("Unable to record that the BitLocker hardware test was started on " + $MountPoint + "; if the test fails, a later run can't tell and starts it again. " + $_.Exception.Message) -Level "Warning"
+        }
         # Success
         Write-OZOProvider -Message ("Enabled BitLocker on " + $MountPoint + "; encryption starts after a restart, once the hardware test passes.") -Level "Information"
         return "Done"
@@ -1470,9 +1573,17 @@ Function Invoke-OZOVolumeAction {
             return "RestartNeeded"
         }
         "HardwareTestFailed" {
-            # The hardware test failed, so encryption never started; another restart won't help, so report it
-            Write-OZOProvider -Message ($MountPoint + " failed the BitLocker hardware test (" + $Volume.HardwareTestError + "), so encryption didn't start, and the script won't restart the computer for it. Fix the cause (often the TPM or the firmware settings), then remove the volume's TPM protector and run this script again.") -Level "Error"
-            $null = Backup-OZORecoveryPassword -MountPoint $MountPoint
+            # The hardware test failed, so encryption never started; another restart won't help, so report it and change nothing
+            # Determine if Windows still reports the failed test
+            If ($Volume.HardwareTest -eq "Failed") {
+                Write-OZOProvider -Message ($MountPoint + " failed the BitLocker hardware test (" + $Volume.HardwareTestError + "), so encryption didn't start and Windows removed the volume's key protectors. The script changes nothing and won't restart the computer for it. Fix the cause (often the TPM or the firmware settings), restart the computer, then run this script again with -RetryHardwareTest.") -Level "Error"
+            } Else {
+                Write-OZOProvider -Message ($MountPoint + " most likely failed the BitLocker hardware test: an earlier run of this script started the test, and the volume is still not encrypted and has no key protectors. The script changes nothing and won't restart the computer for it. Fix the cause (often the TPM or the firmware settings), then run this script again with -RetryHardwareTest.") -Level "Error"
+            }
+            # Determine if the volume still has a recovery password, which is backed up as on every run
+            If (@($Volume.Protectors | Where-Object { $null -ne $_ -and $_.Type -eq "RecoveryPassword" }).Count -gt 0) {
+                $null = Backup-OZORecoveryPassword -MountPoint $MountPoint
+            }
             return "Failed"
         }
         "FixProtectors" {
@@ -1591,6 +1702,8 @@ Function Invoke-OZOEnableBitLocker {
         Specifies whether to restart when the hardware test needs it.
         .PARAMETER SkipSecureBootCheck
         Specifies whether to skip the Secure Boot check.
+        .PARAMETER RetryHardwareTest
+        Specifies whether to clear the record of an earlier hardware test and ignore it.
     #>
     # Parameters
     [CmdletBinding()]
@@ -1598,7 +1711,8 @@ Function Invoke-OZOEnableBitLocker {
     Param (
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $GPOName,
         [Parameter(Mandatory = $true)][Boolean] $Restart,
-        [Parameter(Mandatory = $true)][Boolean] $SkipSecureBootCheck
+        [Parameter(Mandatory = $true)][Boolean] $SkipSecureBootCheck,
+        [Parameter(Mandatory = $false)][Boolean] $RetryHardwareTest = $false
     )
     # Determine if the modules can't be imported
     If ((Import-OZOBitLockerModule) -eq $false) {
@@ -1631,13 +1745,48 @@ Function Invoke-OZOEnableBitLocker {
         Write-OZOProvider -Message "No operating system volume found." -Level "Error"
         return 1
     }
+    # Control variable; the record of a hardware test an earlier run started
+    $Marker = $null
+    # Determine if the operator asked to retry the hardware test
+    If ($RetryHardwareTest -eq $true) {
+        # Retry; try to clear the record, which is then ignored either way
+        Write-OZOProvider -Message "Retrying the BitLocker hardware test, as asked; clearing the record of the earlier test." -Level "Information"
+        Try {
+            Remove-OZOHardwareTestMarker -Confirm:$false -ErrorAction Stop
+            # Success
+        } Catch {
+            # Failure; warn and carry on
+            Write-OZOProvider -Message ("Unable to clear the record of the earlier BitLocker hardware test; retrying anyway. " + $_.Exception.Message) -Level "Warning"
+        }
+    } Else {
+        # No retry; try to read the record
+        Try {
+            $Marker = Get-OZOHardwareTestMarker -ErrorAction Stop
+            # Success
+        } Catch {
+            # Failure; treat it as absent, so a first-time enable isn't blocked, and warn
+            Write-OZOProvider -Message ("Unable to read the record of an earlier BitLocker hardware test; carrying on as if there is none. " + $_.Exception.Message) -Level "Warning"
+        }
+    }
     # Control variable; each volume's result
     [System.Collections.Generic.List[String]] $Results = @()
     [Boolean] $OSReady = $true
     # Iterate over the operating system volumes
     ForEach ($Volume in $OSVolumes) {
-        [String] $Result = Invoke-OZOVolumeAction -Volume $Volume -Action (Get-OZOVolumeAction -Volume $Volume)
+        [Boolean] $Started = ($null -ne $Marker -and [String]$Marker.MountPoint -eq [String]$Volume.MountPoint)
+        [String] $Result = Invoke-OZOVolumeAction -Volume $Volume -Action (Get-OZOVolumeAction -Volume $Volume -HardwareTestStarted $Started)
         $Results.Add($Result)
+        # Determine if an earlier run's record is for this volume and encryption is now under way or complete; the record is no longer needed
+        If ($Started -eq $true -and @("EncryptionInProgress", "EncryptionSuspended", "FullyEncrypted", "FullyEncryptedWipeInProgress", "FullyEncryptedWipeSuspended") -contains $Volume.VolumeStatus) {
+            # Try to remove the record
+            Try {
+                Remove-OZOHardwareTestMarker -Confirm:$false -ErrorAction Stop
+                # Success
+            } Catch {
+                # Failure; warn and carry on
+                Write-OZOProvider -Message ("Unable to remove the record of the earlier BitLocker hardware test. " + $_.Exception.Message) -Level "Warning"
+            }
+        }
         # Determine if the operating system volume isn't fully encrypted, or its step failed; data volumes then wait
         If (@("FullyEncrypted", "FullyEncryptedWipeInProgress", "FullyEncryptedWipeSuspended") -notcontains $Volume.VolumeStatus -or $Result -eq "Failed") {
             $OSReady = $false
@@ -1692,7 +1841,7 @@ Try {
     } Else {
         # Process is native; run
         Write-OZOProvider -Message "Starting process." -Level "Information"
-        $ExitCode = Invoke-OZOEnableBitLocker -GPOName $GPOName -Restart $Restart.IsPresent -SkipSecureBootCheck $SkipSecureBootCheck.IsPresent
+        $ExitCode = Invoke-OZOEnableBitLocker -GPOName $GPOName -Restart $Restart.IsPresent -SkipSecureBootCheck $SkipSecureBootCheck.IsPresent -RetryHardwareTest $RetryHardwareTest.IsPresent
         Write-OZOProvider -Message ("Process complete; exit code " + $ExitCode + ".") -Level "Information"
     }
     # Success

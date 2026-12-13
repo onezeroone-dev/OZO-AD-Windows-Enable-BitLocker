@@ -189,3 +189,19 @@ Decided, favouring fixing now, test first:
   TPM or boot order). Without it, nothing loops.
 - The real states are lab questions (Contesta's list, item 1); the lab run
   confirms or corrects this before release.
+
+Implemented by Pshelly (2026-12-13, suite 263 to 294, 4 of 4 mutants
+killed). Details she decided, accepted by the consultant:
+
+- A live Failed status blocks even with `-RetryHardwareTest`; the switch
+  overrides only the marker (the status clears at the restart that fixing
+  the TPM or firmware needs anyway).
+- Only "no protectors at all" plus a marker counts as failed; an OS volume
+  with a marker and some protector goes to Encrypt, which writes the marker
+  again.
+- A marker for another mount point is ignored and kept; `-RetryHardwareTest`
+  clears it.
+- Under `-WhatIf`, `-RetryHardwareTest` logs the retry but keeps the marker.
+- Marker values: `HardwareTestVolume` and `HardwareTestStarted` (UTC). A
+  failed marker write after encryption starts is a warning; the volume still
+  counts as Done.

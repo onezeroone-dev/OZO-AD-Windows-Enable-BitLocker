@@ -138,6 +138,23 @@ Describe "How it calls BitLocker (MF4, MF7, MF8)" {
             $Parent | Should -Not -BeNullOrEmpty -Because ($Call.Extent.Text + " needs a Try")
         }
     }
+    It "S7b writes the hardware test marker only in Enable-OZOBitLocker, after its ShouldProcess guard, inside a Try, with -WhatIf:`$false and -Confirm:`$false; changes the registry only in the marker helpers, after their own guard (D8)" {
+        $Sets = @($script:Commands | Where-Object { $_.GetCommandName() -eq "Set-OZOHardwareTestMarker" })
+        $Sets.Count | Should -Be 1
+        Get-OZOEnclosingFunctionName -Node $Sets[0] | Should -Be "Enable-OZOBitLocker"
+        Test-OZOInsideShouldProcess -Node $Sets[0] | Should -BeTrue
+        Get-OZOParameterText -Command $Sets[0] | Should -Match '-WhatIf:\$false -Confirm:\$false -ErrorAction Stop'
+        $Parent = $Sets[0].Parent
+        While ($null -ne $Parent -and $Parent -isnot [System.Management.Automation.Language.TryStatementAst]) { $Parent = $Parent.Parent }
+        $Parent | Should -Not -BeNullOrEmpty
+        $Writes = @($script:Commands | Where-Object { @("New-Item", "New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "Remove-Item") -contains $_.GetCommandName() })
+        $Writes.Count | Should -BeGreaterThan 0
+        ForEach ($Call in $Writes) {
+            @("Set-OZOHardwareTestMarker", "Remove-OZOHardwareTestMarker") | Should -Contain (Get-OZOEnclosingFunctionName -Node $Call) -Because $Call.Extent.Text
+            Test-OZOInsideShouldProcess -Node $Call | Should -BeTrue -Because $Call.Extent.Text
+            Get-OZOParameterText -Command $Call | Should -Match '-WhatIf:\$false -Confirm:\$false -ErrorAction Stop' -Because $Call.Extent.Text
+        }
+    }
     It "S8 ends with an exit code (MF5)" {
         $Last = $script:Ast.EndBlock.Statements[-1]
         $Last | Should -BeOfType ([System.Management.Automation.Language.ExitStatementAst])

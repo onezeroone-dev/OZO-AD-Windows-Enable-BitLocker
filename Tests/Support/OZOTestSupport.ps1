@@ -25,10 +25,10 @@ Function Get-OZOScriptAst {
 }
 
 Function Get-OZOFunctionScriptBlock {
-    # Returns a script block that defines the script's functions; dot-source it in the test's scope
-    Param ([Parameter(Mandatory = $true)][String] $Path)
+    # Returns a script block that defines the script's functions (or only the named ones); dot-source it in the test's scope
+    Param ([Parameter(Mandatory = $true)][String] $Path, [String[]] $Name = @())
     $Ast = Get-OZOScriptAst -Path $Path
-    $Functions = @($Ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] })
+    $Functions = @($Ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($Name.Count -eq 0 -or $Name -contains $_.Name) })
     return [ScriptBlock]::Create((($Functions | ForEach-Object { $_.Extent.Text }) -join "`r`n"))
 }
 
@@ -74,9 +74,11 @@ Function New-OZOVolume {
         [String] $DriveType = "Fixed",
         [Switch] $AutoUnlock,
         [Int32] $Percent = -1,
-        # The hardware test status GetHardwareTestStatus reports: None, Failed or Pending. By default Pending for an unencrypted operating system volume that has a TPM-type protector (Enable-BitLocker ran and waits for the restart), otherwise None
+        # The hardware test status GetHardwareTestStatus reports: None, Failed or Pending. By default Pending for an unencrypted operating system volume that has a TPM-type protector (Enable-BitLocker ran and waits for the restart), otherwise None.
+        # Failed only in the state Windows documents: "Volume encryption did not start. All key protectors were removed." (gethardwareteststatus-win32-encryptablevolume), so an unencrypted operating system volume with no protectors
         [ValidateSet("", "None", "Failed", "Pending")][String] $HardwareTest = ""
     )
+    If ($HardwareTest -eq "Failed" -and ($Type -ne "OperatingSystem" -or $Status -ne "FullyDecrypted" -or @($Protectors).Count -gt 0)) { throw "FAKE GUARD: Windows reports a failed hardware test only on a FullyDecrypted operating system volume with no key protectors." }
     If ($HardwareTest -eq "") { $HardwareTest = "None"; If ($Type -eq "OperatingSystem" -and $Status -eq "FullyDecrypted" -and @($Protectors | Where-Object { @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey") -contains $_ }).Count -gt 0) { $HardwareTest = "Pending" } }
     If ($Percent -lt 0) { $Percent = 100; If ($Status -eq "FullyDecrypted") { $Percent = 0 } ElseIf ($Status -like "*InProgress" -or $Status -like "*Suspended") { $Percent = 42 } }
     $List = New-Object -TypeName System.Collections.ArrayList
@@ -111,7 +113,29 @@ Function New-OZOFakeMachine {
         Events       = (New-Object -TypeName System.Collections.ArrayList)
         SecretReads  = (New-Object -TypeName System.Collections.ArrayList)
         Counter      = 0
+        # The hardware test marker the script keeps in the registry (D8): $null or @{ MountPoint; Started }; every write and removal is appended to MarkerCalls
+        Marker       = $null
+        MarkerCalls  = (New-Object -TypeName System.Collections.ArrayList)
     }
+}
+
+Function Invoke-OZOFakeRestart {
+    # Restarts the fake machine between two runs, as Windows documents it: a pending hardware test passes (encryption starts) or fails (every key protector removed, status Failed);
+    # a Failed status clears at the restart (gethardwareteststatus-win32-encryptablevolume). Clears Calls and Events so the next run's lists start empty; keeps the marker.
+    Param ([Parameter(Mandatory = $true)][Hashtable] $Machine, [ValidateSet("Pass", "Fail")][String] $HardwareTest = "Pass")
+    ForEach ($Volume in @($Machine.Volumes | Where-Object { $_.VolumeType -eq "OperatingSystem" })) {
+        If ($Volume.HardwareTest -eq "Failed") {
+            $Volume.HardwareTest = "None"
+        } ElseIf ($Volume.HardwareTest -eq "Pending" -and $HardwareTest -eq "Pass") {
+            $Volume.HardwareTest = "None"; $Volume.VolumeStatus = "EncryptionInProgress"; $Volume.ProtectionStatus = "On"; $Volume.EncryptionPercentage = 1
+        } ElseIf ($Volume.HardwareTest -eq "Pending") {
+            $Volume.HardwareTest = "Failed"; $Volume.KeyProtector = (New-Object -TypeName System.Collections.ArrayList)
+        }
+    }
+    $Machine.Calls = (New-Object -TypeName System.Collections.ArrayList)
+    $Machine.Events = (New-Object -TypeName System.Collections.ArrayList)
+    $Machine.MarkerCalls = (New-Object -TypeName System.Collections.ArrayList)
+    return $Machine
 }
 
 Function Set-OZOFakeMachine {
@@ -127,6 +151,14 @@ Function Get-OZOFakeMachineState {
     return (Import-Clixml -LiteralPath $env:OZO_BL_MACHINE)
 }
 
+# Replacements for the script's registry helpers (D8): they keep the hardware test marker on the fake machine (FakeBitLocker's *-FakeBLMarker), so no test touches the real HKLM.
+# Part of the child-run stubs below, and dot-sourced after the script's functions in Functions.Tests.ps1. They honour -WhatIf like the real helpers.
+$script:OZOMarkerStub = @'
+Function Get-OZOHardwareTestMarker { [CmdletBinding()] Param () return (Get-FakeBLMarker) }
+Function Set-OZOHardwareTestMarker { [CmdletBinding(SupportsShouldProcess = $true)] Param ([String] $MountPoint) If ($PSCmdlet.ShouldProcess($MountPoint, "Record the start of the BitLocker hardware test") -eq $false) { return }; Set-FakeBLMarker -MountPoint $MountPoint -Started ([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)) }
+Function Remove-OZOHardwareTestMarker { [CmdletBinding(SupportsShouldProcess = $true)] Param () If ($PSCmdlet.ShouldProcess("BitLocker hardware test marker", "Remove") -eq $false) { return }; Remove-FakeBLMarker }
+'@
+
 # The stubs for child runs, inserted just before "# MAIN": they import the fake module (whose functions win over the real cmdlets),
 # replace Import-Module so the real BitLocker module never loads, and fake gpresult. Anything else runs as written.
 $script:OZOStub = @'
@@ -138,8 +170,7 @@ Function Get-OZORSoPPath { Join-Path -Path $env:OZO_TEST_ROOT -ChildPath ([Guid]
 Function Invoke-OZOProcess { Param ([String] $FilePath, [String] $Arguments) If ($FilePath -like "*\gpresult.exe") { [Console]::WriteLine("GPRESULT " + $FilePath); If ($Arguments -match '/x "([^"]+)"') { Write-FakeBLRSoP -Path $Matches[1] }; return [Int32](Get-FakeBLMachine).GpresultExit }; $StartInfo = New-Object -TypeName System.Diagnostics.ProcessStartInfo -ArgumentList $FilePath, $Arguments; $StartInfo.UseShellExecute = $false; $Child = [System.Diagnostics.Process]::Start($StartInfo); $Child.WaitForExit(); $Code = $Child.ExitCode; $Child.Dispose(); return $Code }
 If ($env:OZO_ACTION_THROWS -eq "1") { Function Get-OZOVolumeAction { throw [System.InvalidOperationException]::new("Fake unexpected failure.") } }
 [Console]::WriteLine("STUB Is64=" + [Environment]::Is64BitProcess + " GPOName=[" + $GPOName + "] Restart=" + [Boolean]$Restart + " Skip=" + [Boolean]$SkipSecureBootCheck)
-# --- END TEST STUBS ---
-'@
+'@ + "`r`n" + $script:OZOMarkerStub + "`r`n# --- END TEST STUBS ---"
 
 Function ConvertTo-OZOTestArgument {
     # Quotes one argument for a Windows command line (an independent copy of the rules, so the tests don't trust the script's own quoting)
@@ -215,6 +246,11 @@ Function Get-OZOChildCall {
 Function Get-OZOChildSecretRead {
     # The times a recovery password entered PowerShell in the last child run (N1), one string each
     return @($global:OZOMachine.SecretReads | ForEach-Object { [String]$_ })
+}
+
+Function Get-OZOChildMarkerCall {
+    # The hardware test marker writes and removals the last child run made, in order ("Set C:", "Remove")
+    return @($global:OZOMachine.MarkerCalls | ForEach-Object { [String]$_ })
 }
 
 Function Get-OZOChildEvent {

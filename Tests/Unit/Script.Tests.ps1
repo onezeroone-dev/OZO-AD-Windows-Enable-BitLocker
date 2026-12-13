@@ -198,11 +198,20 @@ Describe "Volumes on a fake machine" {
     }
 
     Context "The BitLocker hardware test (N2, D6)" {
-        It "H1 a failed hardware test is an error: no restart even with -Restart, exits 1" {
-            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -HardwareTest Failed))) -Extra @("-Restart")
+        It "H1 a failed hardware test, as Windows leaves it (no key protectors), with -Restart: exits 1, no restart, no sleep, no new recovery password (G1)" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @() -HardwareTest Failed))) -Extra @("-Restart")
             $global:OZOCode | Should -Be 1
             Get-OZOChildCall | Should -Not -Contain "Restart-Computer"
             @(Get-OZOChildCall | Where-Object { $_ -like "Start-Sleep*" }) | Should -BeNullOrEmpty
+            @(Get-OZOChildCall | Where-Object { $_ -like "*ProtectKeyWithNumericalPassword*" }) | Should -BeNullOrEmpty
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty -Because "nothing changes after a failed hardware test"
+            Get-OZOChildEvent | Should -Match "1002 .*C: failed the BitLocker hardware test"
+        }
+        It "H1b the same without -Restart: exits 1 and changes nothing (G1)" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @() -HardwareTest Failed)))
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
             Get-OZOChildEvent | Should -Match "1002 .*C: failed the BitLocker hardware test"
         }
         It "H2 protectors in place but no hardware test pending: starts the test with the protectors it has, and exits 3010" {
@@ -221,6 +230,105 @@ Describe "Volumes on a fake machine" {
             Invoke-OZOSut -Machine $Machine
             $global:OZOCode | Should -Be 3010
             Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
+        }
+    }
+
+    Context "Remembering a started hardware test across the restart (D8)" {
+        BeforeAll {
+            Function Get-OZOMarkedMachine {
+                # An OS volume in the state a failed test leaves after the restart cleared the status, with the marker an earlier run wrote
+                Param ([Hashtable] $Volume = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); HardwareTest = "None" })
+                $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume @Volume))
+                $Machine.Marker = @{ MountPoint = "C:"; Started = "2026-12-13T10:00:00Z" }
+                return $Machine
+            }
+        }
+        It "H5 starting the hardware test records the marker (volume and UTC time) and exits 3010" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @())))
+            $global:OZOCode | Should -Be 3010
+            (Get-OZOChildCall)[-1] | Should -Be "Invoke-CimMethod C: EncryptAfterHardwareTest"
+            @(Get-OZOChildMarkerCall) | Should -Be @("Set C:")
+            $global:OZOMachine.Marker.Started | Should -Match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$'
+        }
+        It "H6 -WhatIf records no marker (guard; 1.2.0 before D8 never wrote one either)" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-WhatIf")
+            $global:OZOCode | Should -Be 0
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+        }
+        It "H7 marker present, still decrypted with no protectors, status cleared by the restart: exits 1 and changes nothing, even with -Restart" {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine) -Extra @("-Restart")
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+            Get-OZOChildEvent | Should -Match "1002 .*C: most likely failed the BitLocker hardware test.*-RetryHardwareTest"
+        }
+        It "H8 -RetryHardwareTest clears the marker and starts the test again: exits 3010" {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine) -Extra @("-RetryHardwareTest")
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
+            @(Get-OZOChildMarkerCall) | Should -Be @("Remove", "Set C:")
+        }
+        It "H9 -RetryHardwareTest -WhatIf keeps the marker, reports the steps and exits 0" {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine) -Extra @("-RetryHardwareTest", "-WhatIf")
+            $global:OZOCode | Should -Be 0
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            @(Get-OZOChildMarkerCall) | Should -BeNullOrEmpty
+            $global:OZOMachine.Marker.MountPoint | Should -Be "C:"
+            Get-OZOChildEvent | Should -Match "C: is not encrypted; encrypting"
+        }
+        It "H10 marker present and the OS volume <Name>: the marker is removed" -ForEach @(
+            @{ Name = "encrypting"; Volume = @{ Status = "EncryptionInProgress"; Protection = "On" }; Code = 0 }
+            @{ Name = "fully encrypted"; Volume = @{}; Code = 0 }
+        ) {
+            Invoke-OZOSut -Machine (Get-OZOMarkedMachine -Volume $Volume)
+            $global:OZOCode | Should -Be $Code
+            @(Get-OZOChildMarkerCall) | Should -Be @("Remove")
+            $global:OZOMachine.Marker | Should -BeNullOrEmpty
+        }
+        It "H11 a marker that can't be read counts as absent, with a warning: a first-time enable goes ahead" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Throw["Get-OZOHardwareTestMarker"] = $true
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
+            Get-OZOChildEvent | Should -Match "1001 .*Unable to read the record of an earlier BitLocker hardware test"
+        }
+        It "H12 a marker that can't be written gives a warning, and the run carries on: exits 3010" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Throw["Set-OZOHardwareTestMarker"] = $true
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildEvent | Should -Match "1001 .*Unable to record that the BitLocker hardware test was started on C:"
+        }
+        It "H13 a marker that can't be removed gives a warning, and the result stays: exits 0" {
+            $Machine = Get-OZOMarkedMachine -Volume @{}
+            $Machine.Throw["Remove-OZOHardwareTestMarker"] = $true
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 0
+            Get-OZOChildEvent | Should -Match "1001 .*Unable to remove the record of the earlier BitLocker hardware test"
+        }
+        It "H14 the whole cycle: start, failed test, restart, retry, passed test; no loop and no extra recovery password in between" {
+            # Run 1: a fresh machine; the test is started
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-Restart")
+            $global:OZOCode | Should -Be 0
+            Get-OZOChildCall | Should -Contain "Restart-Computer"
+            # Run 2: the test failed at the restart; Windows removed every protector
+            Invoke-OZOSut -Machine (Invoke-OZOFakeRestart -Machine $global:OZOMachine -HardwareTest Fail) -Extra @("-Restart")
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            # Run 3: another restart cleared the failed status; the marker remembers
+            Invoke-OZOSut -Machine (Invoke-OZOFakeRestart -Machine $global:OZOMachine) -Extra @("-Restart")
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            # Run 4: the operator fixed the cause and retries
+            Invoke-OZOSut -Machine (Invoke-OZOFakeRestart -Machine $global:OZOMachine) -Extra @("-RetryHardwareTest")
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
+            # Run 5: the test passed; encryption is under way and the marker goes
+            Invoke-OZOSut -Machine (Invoke-OZOFakeRestart -Machine $global:OZOMachine -HardwareTest Pass)
+            $global:OZOCode | Should -Be 0
+            $global:OZOMachine.Marker | Should -BeNullOrEmpty
+            @(Get-OZOChildMarkerCall) | Should -Be @("Remove")
         }
     }
 

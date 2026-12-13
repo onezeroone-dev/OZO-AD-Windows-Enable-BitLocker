@@ -37,9 +37,10 @@ Describe "Script file" {
     It "sets strict mode" {
         $script:Text | Should -Match '(?m)^Set-StrictMode -Version Latest\r?$'
     }
-    It "keeps its command line: a mandatory -GPOName string and the -Restart and -SkipSecureBootCheck switches, with -WhatIf and -Confirm and no prompt by default (D3)" {
+    It "keeps its command line: a mandatory -GPOName string and the -Restart and -SkipSecureBootCheck switches, with -WhatIf and -Confirm and no prompt by default (D3); D8 adds the -RetryHardwareTest switch" {
         $Parameters = @($script:Ast.ParamBlock.Parameters)
-        @($Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) | Should -Be @("GPOName", "Restart", "SkipSecureBootCheck")
+        @($Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) | Should -Be @("GPOName", "Restart", "SkipSecureBootCheck", "RetryHardwareTest")
+        $Parameters[3].StaticType | Should -Be ([System.Management.Automation.SwitchParameter])
         $Parameters[0].StaticType | Should -Be ([String])
         $Parameters[0].Attributes[0].Extent.Text | Should -Match 'Mandatory = \$true'
         $Parameters[1].StaticType | Should -Be ([System.Management.Automation.SwitchParameter])
@@ -55,6 +56,7 @@ Describe "Script file" {
         $Help.Synopsis | Should -Not -BeNullOrEmpty
         @($Help.Parameters.Keys) | Should -Contain "GPOName"
         @($Help.Parameters.Keys) | Should -Contain "WhatIf"
+        @($Help.Parameters.Keys) | Should -Contain "RetryHardwareTest"
         ($Help.Outputs -join " ") | Should -Match "3010"
         $Help.Examples.Count | Should -BeGreaterThan 1
         ForEach ($Example in $Help.Examples) {
@@ -70,7 +72,7 @@ Describe "Script file" {
 }
 
 Describe "Test safety" {
-    It "every command the script calls is its own function, harmless, or faked by FakeBitLocker" {
+    It "every command the script calls is its own function, harmless, or faked by FakeBitLocker; the registry helpers' commands are exempt because the tests always replace those helpers (D8)" {
         $Fake = Import-Module -Name $script:OZOFakeModule -PassThru -Force
         Try {
             $Faked = @($Fake.ExportedFunctions.Keys)
@@ -78,7 +80,14 @@ Describe "Test safety" {
             Remove-Module -ModuleInfo $Fake
         }
         $Harmless = @("Write-Verbose", "Write-Warning", "Split-Path", "Join-Path", "Where-Object", "ForEach-Object", "Select-Object", "New-Object", "Test-Path", "Import-Module", "Set-StrictMode")
-        $Called = @($script:Ast.FindAll({ Param ($Node) $Node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $null -ne $_ } | Sort-Object -Unique)
+        # The functions the test stubs replace in every child run and in Functions.Tests.ps1 (only the marker helpers; Functions.Tests.ps1 tests their bodies with every registry cmdlet mocked)
+        $Replaced = @([System.Management.Automation.Language.Parser]::ParseInput($script:OZOMarkerStub, [ref]$null, [ref]$null).FindAll({ Param ($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+        $Replaced | Should -Be @("Get-OZOHardwareTestMarker", "Set-OZOHardwareTestMarker", "Remove-OZOHardwareTestMarker")
+        $Called = @($script:Ast.FindAll({ Param ($Node) $Node -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object {
+                $Parent = $_.Parent
+                While ($null -ne $Parent -and $Parent -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $Parent = $Parent.Parent }
+                $null -eq $Parent -or $Replaced -notcontains $Parent.Name
+            } | ForEach-Object { $_.GetCommandName() } | Where-Object { $null -ne $_ } | Sort-Object -Unique)
         @($Called | Where-Object { $script:FunctionNames -notcontains $_ -and $Harmless -notcontains $_ -and $Faked -notcontains $_ }) | Should -BeNullOrEmpty
     }
 }

@@ -515,8 +515,44 @@ Function Start-Process {
     Microsoft.PowerShell.Management\Start-Process @PSBoundParameters
 }
 
+# --- The script's hardware test marker (D8), kept on the fake machine instead of HKLM; the test stubs' Get/Set/Remove-OZOHardwareTestMarker call these ---
+Function Get-FakeBLMarker {
+    # Machine.Throw["Get-OZOHardwareTestMarker"] makes the marker unreadable
+    $Machine = Get-FakeBLMachine
+    If ($Machine.Throw.ContainsKey("Get-OZOHardwareTestMarker")) { throw "Fake: Requested registry access is not allowed." }
+    If ($Machine.ContainsKey("Marker") -eq $false -or $null -eq $Machine.Marker) { return $null }
+    return [PSCustomObject]@{ MountPoint = [String]$Machine.Marker.MountPoint; Started = [String]$Machine.Marker.Started }
+}
+
+Function Add-FakeBLMarkerCall {
+    # Records a marker write or removal and, in a child process, echoes it (the caller saves the machine)
+    Param ($Machine, [String] $Text)
+    If ($Machine.ContainsKey("MarkerCalls") -eq $false) { $Machine.MarkerCalls = New-Object -TypeName System.Collections.ArrayList }
+    $null = $Machine.MarkerCalls.Add($Text)
+    If ($env:OZO_BL_ECHO -eq "1") { [Console]::WriteLine("MARKER " + $Text) }
+}
+
+Function Set-FakeBLMarker {
+    # Machine.Throw["Set-OZOHardwareTestMarker"] makes the write fail
+    Param ([String] $MountPoint, [String] $Started)
+    $Machine = Get-FakeBLMachine
+    If ($Machine.Throw.ContainsKey("Set-OZOHardwareTestMarker")) { throw "Fake: Requested registry access is not allowed." }
+    $Machine.Marker = @{ MountPoint = $MountPoint; Started = $Started }
+    Add-FakeBLMarkerCall -Machine $Machine -Text ("Set " + $MountPoint)
+    Save-FakeBLMachine $Machine
+}
+
+Function Remove-FakeBLMarker {
+    # Machine.Throw["Remove-OZOHardwareTestMarker"] makes the removal fail
+    $Machine = Get-FakeBLMachine
+    If ($Machine.Throw.ContainsKey("Remove-OZOHardwareTestMarker")) { throw "Fake: Requested registry access is not allowed." }
+    $Machine.Marker = $null
+    Add-FakeBLMarkerCall -Machine $Machine -Text "Remove"
+    Save-FakeBLMachine $Machine
+}
+
 Export-ModuleMember -Function @(
-    "Get-FakeBLMachine", "Write-FakeBLRSoP",
+    "Get-FakeBLMachine", "Write-FakeBLRSoP", "Get-FakeBLMarker", "Set-FakeBLMarker", "Remove-FakeBLMarker",
     "Get-BitLockerVolume", "Add-BitLockerKeyProtector", "Remove-BitLockerKeyProtector", "Backup-BitLockerKeyProtector", "Enable-BitLocker", "Disable-BitLocker",
     "Suspend-BitLocker", "Resume-BitLocker", "Enable-BitLockerAutoUnlock", "Clear-BitLockerAutoUnlock",
     "Get-Volume", "Get-Tpm", "Get-CimInstance", "Invoke-CimMethod", "Get-WmiObject", "Confirm-SecureBootUEFI",

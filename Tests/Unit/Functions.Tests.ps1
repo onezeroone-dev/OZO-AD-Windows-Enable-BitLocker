@@ -7,6 +7,8 @@ BeforeAll {
     # The fake module's functions win over the real BitLocker, TPM, Secure Boot, CIM and event-log commands for as long as it's imported
     Import-Module -Name $script:OZOFakeModule -Force
     . (Get-OZOFunctionScriptBlock -Path $script:OZOScriptPath)
+    # The registry helpers (D8) are replaced by fakes that keep the marker on the fake machine, so no test touches the real HKLM; the helpers' own tests load the real ones
+    . ([ScriptBlock]::Create($script:OZOMarkerStub))
 
     Function Get-OZOEventText {
         # The events written to the fake machine, joined with newlines
@@ -65,7 +67,15 @@ Describe "Get-OZOVolumeAction: the state table (SF7, MF1, MF2, D4)" {
         # F3: locked with protection On, so only the lock test can refuse it
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("RecoveryPassword"); Lock = "Locked"; Drive = "Fixed"; Expected = "Refuse" }
         # N2: the hardware test status decides between waiting for the restart, failing and starting the test again
-        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Failed"; Expected = "HardwareTestFailed" }
+        # G1, D8: Windows removes every key protector when the hardware test fails, so the status is read before the protectors
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Test = "Failed"; Expected = "HardwareTestFailed" }
+        # D8: the failed status clears at the next restart; the marker an earlier run left remembers that the test was started
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Marker = $true; Expected = "HardwareTestFailed" }
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Marker = $false; Expected = "Encrypt" }
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Marker = $true; Expected = "Encrypt" }
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Pending"; Marker = $true; Expected = "PendingRestart" }
+        @{ Type = "OperatingSystem"; Status = "EncryptionInProgress"; Protection = "On"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Marker = $true; Expected = "InProgress" }
+        @{ Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Marker = $true; Expected = "Encrypt" }
         @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("TpmPin", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Expected = "Encrypt" }
         @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Unknown"; Expected = "PendingRestart" }
         @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Failed"; Expected = "Compliant" }
@@ -73,8 +83,11 @@ Describe "Get-OZOVolumeAction: the state table (SF7, MF1, MF2, D4)" {
         # The hardware test status is Pending unless the row names one
         $HardwareTest = "Pending"
         If ($null -ne (Get-Variable -Name Test -Scope Local -ErrorAction SilentlyContinue)) { $HardwareTest = $Test }
+        # No hardware test marker unless the row names one (D8)
+        $Started = $false
+        If ($null -ne (Get-Variable -Name Marker -Scope Local -ErrorAction SilentlyContinue)) { $Started = $Marker }
         $Volume = [PSCustomObject]@{ MountPoint = "C:"; VolumeType = $Type; VolumeStatus = $Status; ProtectionStatus = $Protection; LockStatus = $Lock; EncryptionPercentage = 0; AutoUnlockEnabled = $false; DriveType = $Drive; HardwareTest = $HardwareTest; HardwareTestError = "0x00000000"; Protectors = @($Protectors | ForEach-Object { [PSCustomObject]@{ Type = $_; Id = "{X}" } }) }
-        Get-OZOVolumeAction -Volume $Volume | Should -BeExactly $Expected
+        Get-OZOVolumeAction -Volume $Volume -HardwareTestStarted $Started | Should -BeExactly $Expected
     }
 }
 
@@ -108,7 +121,10 @@ Describe "Get-OZOBitLockerVolume (MF4, MF7, SF4)" {
         @{ Status = ""; Protection = "Unknown"; Lock = "Locked"; Test = "None"; Type = "Data" }
     ) {
         # The operating system volume is on the System32 drive (C: here), as Windows decides it; a data volume is D:
-        $Volumes = @((New-OZOVolume -MountPoint "C:" -Type $Type -Status $Status -Protection $Protection -Lock $Lock -HardwareTest $Test))
+        # A failed hardware test leaves no key protectors (G1)
+        $Protectors = @("Tpm", "RecoveryPassword")
+        If ($Test -eq "Failed") { $Protectors = @() }
+        $Volumes = @((New-OZOVolume -MountPoint "C:" -Type $Type -Status $Status -Protection $Protection -Lock $Lock -HardwareTest $Test -Protectors $Protectors))
         If ($Type -eq "Data") { $Volumes = @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type $Type -Status $Status -Protection $Protection -Lock $Lock -HardwareTest $Test)) }
         $Volume = $Volumes[-1]
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume $Volumes)
@@ -305,6 +321,45 @@ Describe "The change wrappers (MF4, MF7, MF8)" {
         Get-OZOCallList | Should -Be $Expected
         (Get-OZOFakeMachineState).Volumes[0].HardwareTest | Should -Be "Pending"
     }
+    It "Enable-OZOBitLocker records the hardware test marker for the volume once the test is started (D8)" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("RecoveryPassword") -HardwareTest None)))
+        Enable-OZOBitLocker -MountPoint "C:" | Should -Be "Done"
+        $State = Get-OZOFakeMachineState
+        $State.Marker.MountPoint | Should -BeExactly "C:"
+        $State.Marker.Started | Should -Match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$'
+        @($State.MarkerCalls) | Should -Be @("Set C:")
+    }
+    It "Enable-OZOBitLocker records no marker under -WhatIf, nor when EncryptAfterHardwareTest fails (D8)" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("RecoveryPassword") -HardwareTest None)))
+        Enable-OZOBitLocker -MountPoint "C:" -WhatIf | Should -Be "Skipped"
+        $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("RecoveryPassword") -HardwareTest None))
+        $Machine.Fail["Invoke-CimMethod-EncryptAfterHardwareTest"] = @("C:")
+        Set-OZOFakeMachine -Machine $Machine
+        Enable-OZOBitLocker -MountPoint "C:" | Should -Be "Failed"
+        @((Get-OZOFakeMachineState).MarkerCalls) | Should -BeNullOrEmpty
+    }
+    It "Enable-OZOBitLocker warns and still returns Done when the marker can't be written (D8)" {
+        $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("RecoveryPassword") -HardwareTest None))
+        $Machine.Throw["Set-OZOHardwareTestMarker"] = $true
+        Set-OZOFakeMachine -Machine $Machine
+        Enable-OZOBitLocker -MountPoint "C:" | Should -Be "Done"
+        Get-OZOCallList | Should -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
+        Get-OZOEventText | Should -Match "1001 .*Unable to record that the BitLocker hardware test was started on C:"
+    }
+    It "the fake machine reports a failed hardware test only as Windows does: no key protectors left, FullyDecrypted, operating system volume (G1)" {
+        { New-OZOVolume -Status FullyDecrypted -Protection Off -HardwareTest Failed } | Should -Throw "FAKE GUARD*"
+        { New-OZOVolume -HardwareTest Failed -Protectors @() } | Should -Throw "FAKE GUARD*"
+        (New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @() -HardwareTest Failed).HardwareTest | Should -Be "Failed"
+        $Machine = Invoke-OZOFakeRestart -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("Tpm", "RecoveryPassword")))) -HardwareTest Fail
+        @($Machine.Volumes[0].KeyProtector).Count | Should -Be 0
+        $Machine.Volumes[0].HardwareTest | Should -Be "Failed"
+        (Invoke-OZOFakeRestart -Machine $Machine).Volumes[0].HardwareTest | Should -Be "None" -Because "the failed status clears at the next restart"
+    }
+    It "in-process tests use the fake marker helpers, never the registry (D8 test safety)" {
+        (Get-Command -Name Get-OZOHardwareTestMarker).ScriptBlock.ToString() | Should -Match "Get-FakeBLMarker"
+        (Get-Command -Name Set-OZOHardwareTestMarker).ScriptBlock.ToString() | Should -Match "Set-FakeBLMarker"
+        (Get-Command -Name Remove-OZOHardwareTestMarker).ScriptBlock.ToString() | Should -Match "Remove-FakeBLMarker"
+    }
     It "Get-OZOSkipResult tells -WhatIf (Skipped) from a No at a -Confirm prompt (Declined) (N3)" {
         Get-OZOSkipResult -Reason ([System.Management.Automation.ShouldProcessReason]::WhatIf) | Should -BeExactly "Skipped"
         Get-OZOSkipResult -Reason ([System.Management.Automation.ShouldProcessReason]::None) | Should -BeExactly "Declined"
@@ -454,11 +509,76 @@ Describe "Relaunch arguments (MF6)" {
         Get-OZORelaunchArgument -ScriptPath "C:\My Scripts\x.ps1" -BoundParameters @{ GPOName = 'Share\Policies\' } -HostArgument @("powershell.exe") | Should -BeExactly '-NoProfile -ExecutionPolicy Bypass -File "C:\My Scripts\x.ps1" -GPOName "Share\Policies\\"'
     }
     It "passes on the switches that are set, and leaves out the ones set to false" {
-        $Arguments = Get-OZORelaunchArgument -ScriptPath "C:\x.ps1" -BoundParameters @{ GPOName = "G"; Restart = [Switch]$true; SkipSecureBootCheck = [Switch]$true; WhatIf = [Switch]$true; Confirm = [Switch]$false; Verbose = [Switch]$true; Debug = [Switch]$true } -HostArgument @("powershell.exe")
-        $Arguments | Should -BeExactly '-NoProfile -ExecutionPolicy Bypass -File "C:\x.ps1" -GPOName "G" -Restart -SkipSecureBootCheck -WhatIf -Verbose -Debug'
+        $Arguments = Get-OZORelaunchArgument -ScriptPath "C:\x.ps1" -BoundParameters @{ GPOName = "G"; Restart = [Switch]$true; SkipSecureBootCheck = [Switch]$true; RetryHardwareTest = [Switch]$true; WhatIf = [Switch]$true; Confirm = [Switch]$false; Verbose = [Switch]$true; Debug = [Switch]$true } -HostArgument @("powershell.exe")
+        $Arguments | Should -BeExactly '-NoProfile -ExecutionPolicy Bypass -File "C:\x.ps1" -GPOName "G" -Restart -SkipSecureBootCheck -RetryHardwareTest -WhatIf -Verbose -Debug'
     }
     It "passes on -NonInteractive only when the host was started with it (<Given>)" -ForEach @(@{ Given = "-NonInteractive"; Expected = $true }, @{ Given = "-noni"; Expected = $true }, @{ Given = "-NoProfile"; Expected = $false }) {
         (Get-OZORelaunchArgument -ScriptPath "C:\x.ps1" -BoundParameters @{ GPOName = "G" } -HostArgument @("powershell.exe", $Given)) -match ' -NonInteractive ' | Should -Be $Expected
+    }
+}
+
+Describe "The hardware test marker's registry helpers (D8)" {
+    BeforeAll {
+        # The real helpers, for this block only; every registry cmdlet they call is mocked, so nothing reaches the real HKLM
+        . (Get-OZOFunctionScriptBlock -Path $script:OZOScriptPath -Name @("Get-OZOHardwareTestMarker", "Set-OZOHardwareTestMarker", "Remove-OZOHardwareTestMarker"))
+        $script:MarkerKey = "HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker"
+    }
+    BeforeEach {
+        Mock Test-Path { $true }
+        Mock Get-ItemProperty { [PSCustomObject]@{ HardwareTestVolume = "C:"; HardwareTestStarted = "2026-12-13T10:00:00Z" } }
+        Mock New-Item { }
+        Mock New-ItemProperty { }
+        Mock Remove-ItemProperty { }
+    }
+    It "the real helpers are loaded here (canary)" {
+        (Get-Command -Name Get-OZOHardwareTestMarker).ScriptBlock.ToString() | Should -Not -Match "FakeBL"
+    }
+    It "Get-OZOHardwareTestMarker returns the volume and the start time from the script's key" {
+        $Marker = Get-OZOHardwareTestMarker
+        $Marker.MountPoint | Should -BeExactly "C:"
+        $Marker.Started | Should -BeExactly "2026-12-13T10:00:00Z"
+        Should -Invoke Get-ItemProperty -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $script:MarkerKey }
+    }
+    It "Get-OZOHardwareTestMarker returns nothing when the key or the volume value is missing" {
+        Mock Test-Path { $false }
+        Get-OZOHardwareTestMarker | Should -BeNullOrEmpty
+        Should -Invoke Get-ItemProperty -Times 0 -Exactly
+        Mock Test-Path { $true }
+        Mock Get-ItemProperty { [PSCustomObject]@{ Other = 1 } }
+        Get-OZOHardwareTestMarker | Should -BeNullOrEmpty
+    }
+    It "Get-OZOHardwareTestMarker throws when the key can't be read" {
+        Mock Get-ItemProperty { throw [System.Security.SecurityException]::new("Requested registry access is not allowed.") }
+        { Get-OZOHardwareTestMarker -ErrorAction Stop } | Should -Throw "*not allowed*"
+    }
+    It "Set-OZOHardwareTestMarker creates the key only when it's missing (New-Item -Force on an existing key would wipe its values), then writes the volume and the UTC start time" {
+        Mock Test-Path { $false }
+        Set-OZOHardwareTestMarker -MountPoint "C:"
+        Should -Invoke New-Item -Times 1 -Exactly -ParameterFilter { $Path -eq $script:MarkerKey -and $Force -eq $true }
+        Should -Invoke New-ItemProperty -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $script:MarkerKey -and $Name -eq "HardwareTestVolume" -and $Value -eq "C:" -and $PropertyType -eq "String" }
+        Should -Invoke New-ItemProperty -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $script:MarkerKey -and $Name -eq "HardwareTestStarted" -and $Value -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$' }
+        Mock Test-Path { $true }
+        Set-OZOHardwareTestMarker -MountPoint "C:"
+        Should -Invoke New-Item -Times 1 -Exactly
+    }
+    It "Set-OZOHardwareTestMarker and Remove-OZOHardwareTestMarker change nothing under -WhatIf" {
+        Set-OZOHardwareTestMarker -MountPoint "C:" -WhatIf
+        Remove-OZOHardwareTestMarker -WhatIf
+        Should -Invoke New-Item -Times 0 -Exactly
+        Should -Invoke New-ItemProperty -Times 0 -Exactly
+        Should -Invoke Remove-ItemProperty -Times 0 -Exactly
+    }
+    It "Remove-OZOHardwareTestMarker removes only the marker's values that exist, by literal name" {
+        Remove-OZOHardwareTestMarker
+        Should -Invoke Remove-ItemProperty -Times 2 -Exactly -ParameterFilter { $LiteralPath -eq $script:MarkerKey }
+        Should -Invoke Remove-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq "HardwareTestVolume" }
+        Should -Invoke Remove-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq "HardwareTestStarted" }
+        Mock Get-ItemProperty { [PSCustomObject]@{ HardwareTestStarted = "x" } }
+        Remove-OZOHardwareTestMarker
+        Should -Invoke Remove-ItemProperty -Times 3 -Exactly
+        Mock Test-Path { $false }
+        Remove-OZOHardwareTestMarker
+        Should -Invoke Remove-ItemProperty -Times 3 -Exactly
     }
 }
 
