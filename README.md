@@ -134,7 +134,7 @@ When the [One Zero One Windows event log provider](https://github.com/onezeroone
 - **Event log:** volume mount points, key protector IDs, the GPO name and the result of each step. Never a recovery password. Windows also records the computer name with each event.
 - **Active Directory:** every recovery password, on the computer object, on every run. Whoever can read it there can unlock the disk; see the [Guide's section on delegating access to recovery information](GUIDE.md#delegating-access-to-bitlocker-recovery-information-in-active-directory).
 - **Registry:** while the BitLocker hardware test is pending, the volume and the time (UTC) the script started it, under `HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker`. The script removes them once encryption is under way or complete. If you stop using the script while a test is pending, you can remove that key yourself.
-- **Temporary file:** a Group Policy results file with GPO and group names, in the Windows `Temp` folder, deleted as soon as the script has read it.
+- **Temporary file:** a Group Policy results file with GPO and group names, in the Windows `Temp` folder, deleted as soon as the script has read it. If it can't be deleted, the event log gives its path.
 
 ## Testing
 The unit tests run in Windows PowerShell 5.1 with Pester 5.5 or later, in a session that isn't elevated. Every BitLocker, TPM, Secure Boot, Group Policy, event log and restart command is faked, so they never change a volume or restart the computer. Run them from the repository root:
