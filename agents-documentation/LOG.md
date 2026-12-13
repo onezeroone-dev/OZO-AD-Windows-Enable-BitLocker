@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Commela, GUIDE delegation from the lab test)
+
+- GUIDE.md step 6 onward replaced with Linny's lab-verified text (`reviews/linny-delegation-lab-2026-12-13.md`): step 6 Read shows entries, not passwords; new step 8 grants Control Access on msFVE-RecoveryPassword with the tested dsacls command; one-command alternative, Full Control / Domain Admins warning without "may", key-package note, undo command.
+- New H3 *Auditing Who Reads Recovery Passwords* (and Contents entry): SACL for **Everyone** (the human's decision), one 4662 per password read; checkbox worded as "the _Read_ box for msFVE-RecoveryPassword" since the exact label is inferred. Step 3 now says screenshot 02's group isn't a dedicated one (D2).
+- Docs only: H2 anchor unchanged, README/SECURITY links resolve; ASCII, CRLF, no control characters or trailing white space. No test run (no test reads GUIDE.md). CHANGELOG 1.2.0 date left for release.
+
 ## 2026-12-13 (Pshelly, HelpMessage wording)
 
 - The four `HelpMessage` strings in the script's `Param` block now match Commela's `.PARAMETER` texts in short form ("Specifies...", "Indicates that..."). No behaviour change.
