@@ -85,3 +85,28 @@ Reviews: `reviews/m2-code-review-2026-12-12.md` (Pshelly),
 - **Version:** 1.2.0, a minor bump: command lines are unchanged.
   **For the human to review:** the decrypt removal and exit codes are big
   behaviour changes; 2.0.0 would signal them more loudly.
+
+## D5: Pshelly's readings of D4, accepted (2026-12-12, consultant; for the human to review)
+
+- **Nothing counts as an unwanted protector:** an encrypted volume never
+  loses a protector; Password and ExternalKey protectors stay (Linny's list
+  would have removed them, a change operators would see).
+- **OS volume not yet encrypted** with a stray TPM-type protector and no
+  recovery password: add a recovery password, back it up, remove the
+  TPM-type protector, then `Enable-BitLocker -TpmProtector` (1.1.0's end
+  state; no unlock path lost because nothing is encrypted yet). With TpmPin
+  and a recovery password it counts as waiting for its restart and is kept.
+- **Data volumes and paused encryption** use `Win32_EncryptableVolume`
+  `Encrypt` and `ResumeConversion`, so no second recovery password appears
+  after the backup; existing recovery passwords are kept and backed up.
+- **Suspended volumes** aren't backed up either (left alone entirely).
+- **A data volume** already encrypted with a recovery password is compliant
+  even without auto-unlock, as in 1.1.0.
+- **Smaller behaviours:** no OS volume found, or a GPO filtered out by WMI
+  or not valid, exits 1; a needed restart under `-WhatIf` exits 0; declining
+  the restart at a `-Confirm` prompt exits 3010; the RSoP temp file is
+  deleted afterwards; some event texts changed (listed in CHANGELOG).
+- **Not verified, for the lab:** the fakes' assumptions listed in
+  KNOWLEDGE.md "Lab questions still open" (above all `-TpmProtector` on a
+  TpmPin volume, `Encrypt`/`ResumeConversion`, real gpresult XML for a
+  WMI-filtered GPO).
