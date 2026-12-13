@@ -1,2 +1,4 @@
 test*
+# The unit tests live in Tests, which test* would otherwise hide
+!/Tests/
 *.xlsx
