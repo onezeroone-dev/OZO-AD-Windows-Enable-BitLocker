@@ -161,3 +161,31 @@ operators will see:
 - **Hypothesis, for the lab:** the script doesn't call `PrepareVolumeEx`
   before `EncryptAfterHardwareTest`, assuming the earlier recovery-password
   add initialises the volume, as Pshelly read in `BitLocker.psm1`.
+
+## D8: A failed hardware test, as Windows really reports it (2026-12-13, consultant; for the human to review)
+
+Contesta's re-audit (G1, `reviews/contesta-audit-2-2026-12-13.md`) found
+that the N2 fix rests on a wrong premise. Microsoft documents that after a
+failed hardware test "all key protectors were removed", and the failed
+status disappears after the next restart. The script only read the status
+when protectors were present, so a failed machine still got a new recovery
+password (backed up to AD again), a TPM protector and a restart on every
+run, and exited 0.
+
+Decided, favouring fixing now, test first:
+
+- Read `GetHardwareTestStatus` on an unencrypted OS volume **before** looking
+  at protectors. A failed test logs the error event and exits 1 with no
+  change and no restart, whatever the protectors are.
+- **Remember the attempt across the restart:** when the script starts
+  `EncryptAfterHardwareTest`, it writes a marker under
+  `HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker` (volume and
+  time). On a later run, an OS volume still fully decrypted with no
+  protectors and a marker present is treated as a failed hardware test
+  (exit 1, no change). The marker is removed once encryption is under way or
+  complete.
+- **Retrying is opt-in:** a new switch `-RetryHardwareTest` clears the marker
+  and starts again, after the operator has fixed the cause (usually the
+  TPM or boot order). Without it, nothing loops.
+- The real states are lab questions (Contesta's list, item 1); the lab run
+  confirms or corrects this before release.
