@@ -173,3 +173,19 @@ Describe "What it no longer uses (MF6, SF1, L1)" {
         $script:CommandNames | Should -Not -Contain "Start-Process"
     }
 }
+
+Describe "Its parameters' help messages" {
+    It "S12 gives <Name> a help message in Microsoft's form" -ForEach @(
+        @{ Name = "GPOName"; Form = '^Specifies ' }
+        @{ Name = "Restart"; Form = '^Indicates that ' }
+        @{ Name = "SkipSecureBootCheck"; Form = '^Indicates that ' }
+        @{ Name = "RetryHardwareTest"; Form = '^Indicates that ' }
+    ) {
+        $Parameter = @($script:Ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq $Name })
+        $Parameter.Count | Should -Be 1
+        $Help = @($Parameter[0].Attributes | Where-Object { $_ -is [System.Management.Automation.Language.AttributeAst] } | ForEach-Object { $_.NamedArguments } | Where-Object { $_.ArgumentName -eq "HelpMessage" })
+        $Help.Count | Should -Be 1
+        $Help[0].Argument.Value | Should -Not -BeNullOrEmpty
+        $Help[0].Argument.Value | Should -Match $Form
+    }
+}

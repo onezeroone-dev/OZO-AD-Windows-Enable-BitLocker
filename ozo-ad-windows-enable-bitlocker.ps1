@@ -69,10 +69,10 @@
 # Parameters
 [CmdletBinding(SupportsShouldProcess = $true)]
 Param (
-    [Parameter(Mandatory = $true, HelpMessage = "BitLocker settings GPO name")][String]$GPOName,
-    [Parameter(Mandatory = $false, HelpMessage = "Restarts the computer when the BitLocker hardware test needs a restart")][Switch]$Restart,
-    [Parameter(Mandatory = $false, HelpMessage = "Disables checking if Secure Boot is on")][Switch]$SkipSecureBootCheck,
-    [Parameter(Mandatory = $false, HelpMessage = "Starts the BitLocker hardware test again after it failed")][Switch]$RetryHardwareTest
+    [Parameter(Mandatory = $true, HelpMessage = "Specifies the name of the GPO that holds the BitLocker settings")][String]$GPOName,
+    [Parameter(Mandatory = $false, HelpMessage = "Indicates that the script restarts the computer when the BitLocker hardware test needs a restart")][Switch]$Restart,
+    [Parameter(Mandatory = $false, HelpMessage = "Indicates that the script continues even if UEFI Secure Boot is off")][Switch]$SkipSecureBootCheck,
+    [Parameter(Mandatory = $false, HelpMessage = "Indicates that the script starts encrypting the operating system volume again after a failed BitLocker hardware test")][Switch]$RetryHardwareTest
 )
 # Use strict mode to catch uninitialized variables and missing properties
 Set-StrictMode -Version Latest

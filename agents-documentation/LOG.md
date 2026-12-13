@@ -2,6 +2,11 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Pshelly, HelpMessage wording)
+
+- The four `HelpMessage` strings in the script's `Param` block now match Commela's `.PARAMETER` texts in short form ("Specifies...", "Indicates that..."). No behaviour change.
+- New Structure test S12 (4 rows): each script parameter has one non-empty `HelpMessage` in that form; all 4 failed on `04b5606`. Suite 366 -> **370 passed**, 0 failed, 5.1, 230 s; PSSA 0 on 5.1 and 7.
+
 ## 2026-12-13 (Pshelly, Contesta's audit-4 gaps)
 
 - Tests and fake only. J1: N7d (whole script, D: with only an external key, protection off, auto-unlock on: RP added and backed up, protection on, no second external key, new event, exit 0). J3: K1 rows (null and empty `VolumeKeyProtectorID`). J4: fake `Enable-BitLocker` now refuses only a second Tpm, like the CIM fake; 4 rows pin both. J5 left.
