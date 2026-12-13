@@ -25,7 +25,7 @@ Describe "Volumes on a fake machine" {
     Context "Already compliant (MF9, SF8, M4)" {
         It "V1 a compliant OS and data volume: backs up every recovery password, changes nothing else, exits 0" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protectors @("RecoveryPassword", "ExternalKey") -AutoUnlock)))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}", "Backup-BitLockerKeyProtector D: {RECOVERYPASSWORD-D-1}")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod D: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-D-1}")
             $global:OZOCode | Should -Be 0
         }
         It "V2 -Restart on a compliant machine doesn't restart and doesn't sleep (MF9)" {
@@ -36,60 +36,60 @@ Describe "Volumes on a fake machine" {
         }
         It "V3 a failed backup of a compliant volume exits 1 (SF8, M4)" {
             $Machine = New-OZOFakeMachine
-            $Machine.Fail["Backup-BitLockerKeyProtector"] = @("{RECOVERYPASSWORD-C-2}")
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("{RECOVERYPASSWORD-C-2}")
             Invoke-OZOSut -Machine $Machine
             Get-OZOChildEvent | Should -Match "1002 .*Error backing up recovery password protector \{RECOVERYPASSWORD-C-2\}"
             $global:OZOCode | Should -Be 1
         }
         It "V4 two recovery passwords where only the first backup fails exits 1 (MF8)" {
             $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm", "RecoveryPassword", "RecoveryPassword")))
-            $Machine.Fail["Backup-BitLockerKeyProtector"] = @("{RECOVERYPASSWORD-C-2}")
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("{RECOVERYPASSWORD-C-2}")
             Invoke-OZOSut -Machine $Machine
-            Get-OZOChildCall | Should -Contain "Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-3}"
+            Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-3}"
             $global:OZOCode | Should -Be 1
         }
     }
 
     Context "Never decrypt (MF1, MF2, H2, D4)" {
-        It "N1 a suspended OS volume is left alone with a warning: no decrypt, no resume, exits 0 (MF1)" {
+        It "N1 a suspended OS volume is left alone with a warning: no decrypt, no resume, no backup, exits 0 (MF1, D5, F7)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protection Off), (New-OZOVolume -MountPoint "D:" -Type Data -Protectors @("RecoveryPassword") -AutoUnlock)))
             Get-OZOChildCall | Should -Not -Contain "Disable-BitLocker C:"
             Get-OZOChildCall | Should -Not -Contain "Disable-BitLocker D:"
-            @(Get-OZOChildCall | Where-Object { $_ -like "*C:*" -and $_ -notlike "Backup-*" }) | Should -BeNullOrEmpty
+            @(Get-OZOChildCall | Where-Object { $_ -like "*C:*" }) | Should -BeNullOrEmpty -Because "a suspended volume isn't backed up either (D5)"
             Get-OZOChildEvent | Should -Match "1001 .*C: is encrypted but BitLocker protection is suspended; leaving it alone"
             $global:OZOCode | Should -Be 0
         }
         It "N2 a TPM+PIN OS volume keeps its PIN: nothing removed, nothing decrypted, recovery password backed up, exits 0 (H2, D4)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("TpmPin", "RecoveryPassword"))))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
             $global:OZOCode | Should -Be 0
         }
         It "N3 an encrypted OS volume with only a recovery password: backs it up, then adds a TPM protector, in place; exits 0 (MF2)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("RecoveryPassword"))))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-1}", "Add-BitLockerKeyProtector C: TpmProtector")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-1}", "Invoke-CimMethod C: ProtectKeyWithTPM")
             $global:OZOCode | Should -Be 0
         }
         It "N4 an encrypted OS volume with only a TPM protector: adds a recovery password, backs it up, removes nothing; exits 0 (MF2)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm"))))
-            Get-OZOChildCall | Should -Be @("Add-BitLockerKeyProtector C: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector C: {ADDED-1}")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}")
             $global:OZOCode | Should -Be 0
         }
         It "N5 a backup failure while fixing protectors stops before the TPM protector is added, and exits 1 (MF2, D4)" {
             $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("RecoveryPassword")))
-            $Machine.Fail["Backup-BitLockerKeyProtector"] = @("*")
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("*")
             Invoke-OZOSut -Machine $Machine
-            Get-OZOChildCall | Should -Not -Contain "Add-BitLockerKeyProtector C: TpmProtector"
+            Get-OZOChildCall | Should -Not -Contain "Invoke-CimMethod C: ProtectKeyWithTPM"
             Get-OZOChildCall | Should -Not -Contain "Disable-BitLocker C:"
             $global:OZOCode | Should -Be 1
         }
         It "N6 an encrypted data volume without a recovery password gets one in place, backed up, with auto-unlock; never decrypted (MF2)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protectors @("Password"))))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}", "Add-BitLockerKeyProtector D: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector D: {ADDED-1}", "Enable-BitLockerAutoUnlock D:")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod D: ProtectKeyWithNumericalPassword", "Invoke-CimMethod D: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod D: ProtectKeyWithExternalKey", "Invoke-CimMethod D: EnableAutoUnlock")
             $global:OZOCode | Should -Be 0
         }
         It "N7 a clear-key OS volume (device encryption waiting for activation) is activated: recovery password, backup, TPM, protection on (MF1, D4)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protection Off -Protectors @())))
-            Get-OZOChildCall | Should -Be @("Add-BitLockerKeyProtector C: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector C: {ADDED-1}", "Add-BitLockerKeyProtector C: TpmProtector", "Resume-BitLocker C:")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EnableKeyProtectors")
             $global:OZOCode | Should -Be 0
         }
         It "N8 a suspended data volume is left alone with a warning (MF1)" {
@@ -101,9 +101,9 @@ Describe "Volumes on a fake machine" {
     }
 
     Context "Encrypting and restarting (MF5, MF8, MF9)" {
-        It "E1 an unencrypted OS volume: recovery password, backup, Enable-BitLocker with a TPM protector, then exits 3010 without -Restart (MF5)" {
+        It "E1 an unencrypted OS volume: recovery password, backup, TPM protector, encryption after the hardware test, then exits 3010 without -Restart (MF5)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @())))
-            Get-OZOChildCall | Should -Be @("Add-BitLockerKeyProtector C: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector C: {ADDED-1}", "Enable-BitLocker C: TpmProtector")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EncryptAfterHardwareTest")
             $global:OZOCode | Should -Be 3010
         }
         It "E2 the same with -Restart warns, waits 30 seconds, restarts and exits 0 (MF9, D4)" {
@@ -114,33 +114,33 @@ Describe "Volumes on a fake machine" {
         }
         It "E3 an OS volume waiting for its hardware-test restart: backs up, changes nothing, exits 3010" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off)))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
             $global:OZOCode | Should -Be 3010
         }
         It "E4 an unencrypted OS volume with a stray TPM protector: backs up the new recovery password before removing it, then enables (MF2)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("Tpm"))))
-            Get-OZOChildCall | Should -Be @("Add-BitLockerKeyProtector C: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector C: {ADDED-1}", "Remove-BitLockerKeyProtector C: {TPM-C-1}", "Enable-BitLocker C: TpmProtector")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: DeleteKeyProtector {TPM-C-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EncryptAfterHardwareTest")
             $global:OZOCode | Should -Be 3010
         }
         It "E5 a protector removal that fails is reported, BitLocker isn't enabled, and the run exits 1 (MF8)" {
             $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("Tpm")))
-            $Machine.Fail["Remove-BitLockerKeyProtector"] = @("*")
+            $Machine.Fail["Invoke-CimMethod-DeleteKeyProtector"] = @("*")
             Invoke-OZOSut -Machine $Machine
             Get-OZOChildEvent | Should -Match "1002 .*Unable to remove key protector \{TPM-C-1\} from C:"
             Get-OZOChildEvent | Should -Not -Match "1000 .*Removed key protector"
-            Get-OZOChildCall | Should -Not -Contain "Enable-BitLocker C: TpmProtector"
+            Get-OZOChildCall | Should -Not -Contain "Invoke-CimMethod C: EncryptAfterHardwareTest"
             $global:OZOCode | Should -Be 1
         }
-        It "E6 Enable-BitLocker failing exits 1 (MF8)" {
+        It "E6 enabling BitLocker failing exits 1 (MF8)" {
             $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))
-            $Machine.Fail["Enable-BitLocker"] = @("C:")
+            $Machine.Fail["Invoke-CimMethod-EncryptAfterHardwareTest"] = @("C:")
             Invoke-OZOSut -Machine $Machine
             Get-OZOChildEvent | Should -Match "1002 .*Error enabling BitLocker on C:"
             $global:OZOCode | Should -Be 1
         }
         It "E7 an unencrypted data volume on a compliant computer: recovery password, backup, encryption, auto-unlock; exits 0" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Status FullyDecrypted -Protection Off -Protectors @())))
-            @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -Be @("Add-BitLockerKeyProtector D: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector D: {ADDED-1}", "Invoke-CimMethod D: Encrypt", "Enable-BitLockerAutoUnlock D:")
+            @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -Be @("Invoke-CimMethod D: ProtectKeyWithNumericalPassword", "Invoke-CimMethod D: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod D: Encrypt", "Invoke-CimMethod D: ProtectKeyWithExternalKey", "Invoke-CimMethod D: EnableAutoUnlock")
             $global:OZOCode | Should -Be 0
         }
         It "E8 data volumes wait while the OS volume isn't encrypted" {
@@ -148,6 +148,79 @@ Describe "Volumes on a fake machine" {
             @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -BeNullOrEmpty
             Get-OZOChildEvent | Should -Match "OS volume is not encrypted; skipping encrypting fixed volumes"
             $global:OZOCode | Should -Be 3010
+        }
+        It "E9a a failed backup while encrypting the OS volume stops before anything else changes, and exits 1 (D4, F2)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("*")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}")
+        }
+        It "E9b a failed backup on an unencrypted OS volume with a stray TPM protector removes nothing, and exits 1 (D4, D5, F2)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("Tpm")))
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("*")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall | Where-Object { $_ -like "*DeleteKeyProtector*" -or $_ -like "*EncryptAfterHardwareTest*" }) | Should -BeNullOrEmpty
+        }
+        It "E9c a failed backup of a new data volume's recovery password doesn't start encrypting it, and exits 1 (D4, F2)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("D:")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -Be @("Invoke-CimMethod D: ProtectKeyWithNumericalPassword", "Invoke-CimMethod D: BackupRecoveryInformationToActiveDirectory {ADDED-1}")
+        }
+        It "E10 a restart that fails with -Restart is reported and exits 1 (F4)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Fail["Restart-Computer"] = @("*")
+            Invoke-OZOSut -Machine $Machine -Extra @("-Restart")
+            $global:OZOCode | Should -Be 1
+            Get-OZOChildCall | Should -Contain "Restart-Computer"
+            Get-OZOChildEvent | Should -Match "1002 .*Unable to restart the computer"
+        }
+        It "E11 a data volume whose Encrypt method fails exits 1, without auto-unlock (F6)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Fail["Invoke-CimMethod-Encrypt"] = @("D:")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            Get-OZOChildCall | Should -Contain "Invoke-CimMethod D: Encrypt"
+            @(Get-OZOChildCall | Where-Object { $_ -like "*D: ProtectKeyWithExternalKey*" -or $_ -like "*D: EnableAutoUnlock*" }) | Should -BeNullOrEmpty
+            Get-OZOChildEvent | Should -Match "1002 .*Error trying to start encrypting D:"
+        }
+        It "E12 a data volume whose auto-unlock fails exits 1, and the new auto-unlock key is removed again (F6)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Status FullyDecrypted -Protection Off -Protectors @()))
+            $Machine.Fail["Invoke-CimMethod-EnableAutoUnlock"] = @("D:")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            (Get-OZOChildCall)[-3..-1] | Should -Be @("Invoke-CimMethod D: ProtectKeyWithExternalKey", "Invoke-CimMethod D: EnableAutoUnlock", "Invoke-CimMethod D: DeleteKeyProtector {AUTO-3}")
+            Get-OZOChildEvent | Should -Match "1002 .*Error setting auto-unlock on D:"
+        }
+    }
+
+    Context "The BitLocker hardware test (N2, D6)" {
+        It "H1 a failed hardware test is an error: no restart even with -Restart, exits 1" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -HardwareTest Failed))) -Extra @("-Restart")
+            $global:OZOCode | Should -Be 1
+            Get-OZOChildCall | Should -Not -Contain "Restart-Computer"
+            @(Get-OZOChildCall | Where-Object { $_ -like "Start-Sleep*" }) | Should -BeNullOrEmpty
+            Get-OZOChildEvent | Should -Match "1002 .*C: failed the BitLocker hardware test"
+        }
+        It "H2 protectors in place but no hardware test pending: starts the test with the protectors it has, and exits 3010" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -HardwareTest None)))
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod C: EncryptAfterHardwareTest")
+        }
+        It "H3 the same with TPM+PIN keeps the PIN: nothing removed, nothing added" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @("TpmPin", "RecoveryPassword") -HardwareTest None)))
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod C: EncryptAfterHardwareTest")
+        }
+        It "H4 a hardware test status that can't be read counts as pending, as before: exits 3010" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off))
+            $Machine.Fail["Invoke-CimMethod-GetHardwareTestStatus"] = @("*")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 3010
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
         }
     }
 
@@ -165,12 +238,12 @@ Describe "Volumes on a fake machine" {
         }
         It "O3 paused encryption is resumed, and exits 0" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status EncryptionSuspended -Protection Off)))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod C: ResumeConversion")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod C: ResumeConversion")
             $global:OZOCode | Should -Be 0
         }
         It "O4 encryption in progress with the right protectors changes nothing but the backup, and exits 0" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status EncryptionInProgress -Protection Off)))
-            Get-OZOChildCall | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}")
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
             Get-OZOChildEvent | Should -Match "C: is encrypting \(42%\)"
             $global:OZOCode | Should -Be 0
         }
@@ -185,6 +258,36 @@ Describe "Volumes on a fake machine" {
             @(Get-OZOChildCall | Where-Object { $_ -like "*E:*" }) | Should -BeNullOrEmpty
             Get-OZOChildEvent | Should -Match "1001 .*E: is a Removable volume; skipping"
             $global:OZOCode | Should -Be 0
+        }
+        It "O7 no operating system volume is an error: nothing changed, exits 1 (D5, F5)" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -MountPoint "D:" -Type Data)))
+            $global:OZOCode | Should -Be 1
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            Get-OZOChildEvent | Should -Match "1002 .*No operating system volume found\."
+        }
+        It "O8 paused encryption whose backup fails isn't resumed, and exits 1 (D4, F6)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status EncryptionSuspended -Protection Off))
+            $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("*")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            Get-OZOChildCall | Should -Not -Contain "Invoke-CimMethod C: ResumeConversion"
+        }
+        It "O9 paused encryption without a recovery password gets one, backed up, before it resumes; exits 0 (F6)" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status EncryptionSuspended -Protection Off -Protectors @("Tpm"))))
+            $global:OZOCode | Should -Be 0
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: ResumeConversion")
+        }
+        It "O10 activating an OS volume whose protection won't turn on exits 1 (F6)" {
+            $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Protection Off -Protectors @()))
+            $Machine.Fail["Invoke-CimMethod-EnableKeyProtectors"] = @("C:")
+            Invoke-OZOSut -Machine $Machine
+            $global:OZOCode | Should -Be 1
+            Get-OZOChildEvent | Should -Match "1002 .*Error turning on BitLocker protection for C:"
+        }
+        It "O11 a data volume waiting for activation gets a recovery password, backed up, protection on and auto-unlock; exits 0 (F6)" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protection Off -Protectors @())))
+            $global:OZOCode | Should -Be 0
+            @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -Be @("Invoke-CimMethod D: ProtectKeyWithNumericalPassword", "Invoke-CimMethod D: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod D: EnableKeyProtectors", "Invoke-CimMethod D: ProtectKeyWithExternalKey", "Invoke-CimMethod D: EnableAutoUnlock")
         }
     }
 }
@@ -267,8 +370,27 @@ Describe "Recovery passwords never reach an output stream (MF7, H1, D4)" {
         @{ Name = "3 enabling with -Verbose and -Debug"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }; Extra = @("-Verbose", "-Debug") }
     ) {
         Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume @Volumes))) -Extra $Extra
-        # Positive control: the fake did print a recovery password, so the script had one to leak
-        (Get-OZOChildCall) -match "RecoveryPasswordProtector" | Should -Not -BeNullOrEmpty
+        # Positive control: the run added a recovery password, so there was one to leak
+        (Get-OZOChildCall) -match "ProtectKeyWithNumericalPassword" | Should -Not -BeNullOrEmpty
+        $global:OZOOut | Should -Not -Match $script:OZORecoveryPasswordPattern
+        Get-OZOChildEvent | Should -Not -Match $script:OZORecoveryPasswordPattern
+    }
+}
+
+Describe "Recovery passwords never enter PowerShell, so module logging can't record them (N1, D6)" {
+    It "K<Name>: no BitLocker module command reads one and no Win32_EncryptableVolume method returns one" -ForEach @(
+        @{ Name = "1 compliant OS and data volumes, backed up"; Volumes = @(@{}, @{ MountPoint = "D:"; Type = "Data"; Protectors = @("RecoveryPassword", "ExternalKey"); AutoUnlock = $true }); Extra = @() }
+        @{ Name = "2 encrypting an unencrypted OS volume"; Volumes = @(@{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }); Extra = @() }
+        @{ Name = "3 an unencrypted OS volume with a stray TPM protector"; Volumes = @(@{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm") }); Extra = @() }
+        @{ Name = "4 fixing protectors in place"; Volumes = @(@{ Protectors = @("Tpm") }, @{ MountPoint = "D:"; Type = "Data"; Protectors = @("Password") }); Extra = @() }
+        @{ Name = "5 encrypting a data volume"; Volumes = @(@{}, @{ MountPoint = "D:"; Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }); Extra = @() }
+        @{ Name = "6 activating a clear-key volume"; Volumes = @(@{ Protection = "Off"; Protectors = @() }); Extra = @() }
+        @{ Name = "7 resuming paused encryption"; Volumes = @(@{ Status = "EncryptionSuspended"; Protection = "Off" }); Extra = @() }
+        @{ Name = "8 waiting for the hardware-test restart, with -Restart"; Volumes = @(@{ Status = "FullyDecrypted"; Protection = "Off" }); Extra = @("-Restart") }
+    ) {
+        Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @($Volumes | ForEach-Object { New-OZOVolume @_ })) -Extra $Extra
+        @(Get-OZOChildSecretRead) | Should -BeNullOrEmpty
+        @(Get-OZOChildCall | Where-Object { $_ -like "*GetKeyProtectorNumericalPassword*" }) | Should -BeNullOrEmpty
         $global:OZOOut | Should -Not -Match $script:OZORecoveryPasswordPattern
         Get-OZOChildEvent | Should -Not -Match $script:OZORecoveryPasswordPattern
     }
@@ -282,10 +404,21 @@ Describe "-WhatIf (MF4, D4)" {
         @{ Name = "4 & script -WhatIf, TPM+PIN"; Mode = "Command"; Volumes = @{ Protectors = @("TpmPin", "RecoveryPassword") } },
         @{ Name = "5 & script -WhatIf, suspended"; Mode = "Command"; Volumes = @{ Protection = "Off" } },
         @{ Name = "6 & script -WhatIf -Restart, waiting for the hardware-test restart"; Mode = "Command"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off" } }
+        @{ Name = "7a powershell.exe -File ... -WhatIf, unencrypted with only a stray TPM protector (F1)"; Mode = "File"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm") } }
+        @{ Name = "7b & script -WhatIf, unencrypted with only a stray TPM protector (F1)"; Mode = "Command"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm") } }
+        @{ Name = "9 powershell.exe -File ... -WhatIf -Restart, waiting for the hardware-test restart"; Mode = "File"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off" } }
     ) {
         Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume @Volumes))) -Extra @("-WhatIf", "-Restart") -Mode $Mode
+        $global:OZOCode | Should -Be 0
         @(Get-OZOChildCall) | Should -BeNullOrEmpty
         Get-OZOChildEvent | Should -Match "Found 1 OperatingSystem volumes"
+        Get-OZOChildEvent | Should -Not -Match "1002 "
+    }
+    It "W8 powershell.exe -File ... -WhatIf with an unencrypted data volume changes nothing and exits 0" {
+        Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-WhatIf")
+        @(Get-OZOChildCall) | Should -BeNullOrEmpty
+        Get-OZOChildEvent | Should -Match "Found 1 OperatingSystem volumes and 1 Data volumes"
+        Get-OZOChildEvent | Should -Not -Match "1002 "
         $global:OZOCode | Should -Be 0
     }
 }
@@ -298,7 +431,7 @@ Describe "From 32-bit Windows PowerShell on 64-bit Windows (MF6)" {
         If (-not $script:Has32) { Set-ItResult -Skipped -Because "this machine has no 32-bit Windows PowerShell" }
         Invoke-OZOChild -Target $script:Target -Machine (New-OZOFakeMachine) -PowerShell $script:PowerShell32 -KeepWindir
         $global:OZOOut | Should -Match "STUB Is64=True GPOName=\[OZO BitLocker\]"
-        Get-OZOChildCall | Should -Contain "Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}"
+        Get-OZOChildCall | Should -Contain "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}"
         $global:OZOCode | Should -Be 0
     }
     It "W64b passes on the 64-bit child's exit code 1" {

@@ -131,3 +131,33 @@ fixing now, so all four new findings are fixed this cycle, each test first.
 - **N4 (Low):** import BitLocker, TrustedPlatformModule, SecureBoot and
   Storage by full path from System32.
 - **I3:** examples stop using `-SkipSecureBootCheck` (Commela).
+
+## D7: How the D6 fixes behave for operators (2026-12-13, consultant; for the human to review)
+
+Pshelly made the D6 fixes and Contesta's F1-F9 (unit suite 182 to 263, all
+17 checked mutants killed). The consultant accepted these behaviours, which
+operators will see:
+
+- **N2:** a failed hardware test logs an error and exits 1, and never
+  restarts, even with `-Restart`. An unencrypted OS volume that has its
+  protectors but no test pending now has encryption started again
+  (`EncryptAfterHardwareTest`, existing TPM or TPM+PIN protector kept) and
+  exits 3010; before, it waited forever. An unreadable test status still
+  counts as pending.
+- **N3:** a step declined at a `-Confirm` prompt stops that volume's later
+  steps, with a warning; the volume counts as done (exit 0). Interactive
+  runs only. `-WhatIf` still walks every step so it can report.
+- **N1:** the script calls no BitLocker module command; every read and change
+  goes through `Win32_EncryptableVolume` (the module is imported only to
+  check BitLocker is installed). Error events now quote
+  `Win32_EncryptableVolume.<Method> returned 0x...` instead of the cmdlet's
+  message. Folder-mounted volumes are found through `Win32_Volume`; if that
+  can't be read, the script warns and skips them. The OS volume is the
+  System32 drive, as in Microsoft's module.
+- **F1:** `-WhatIf` on an OS volume with only a stray TPM protector reports
+  and exits 0 (it exited 1).
+- **Restart:** `Restart-Computer` gets `-WhatIf:$false`, so it is governed
+  only by the script's own `ShouldProcess`.
+- **Hypothesis, for the lab:** the script doesn't call `PrepareVolumeEx`
+  before `EncryptAfterHardwareTest`, assuming the earlier recovery-password
+  add initialises the volume, as Pshelly read in `BitLocker.psm1`.

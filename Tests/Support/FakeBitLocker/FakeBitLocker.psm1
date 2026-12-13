@@ -3,6 +3,9 @@
 # (a global $WhatIfPreference from "powershell.exe -File script -WhatIf", nothing from "& script -WhatIf").
 # The fake machine is a hashtable in a CliXml file named by $env:OZO_BL_MACHINE, so a child process and the test that started it share it.
 # Every call that changes something is appended to Machine.Calls; every event to Machine.Events. Nothing here touches the real computer.
+# Every time a recovery password enters PowerShell (a BitLocker module command that reads or prints one, or the Win32_EncryptableVolume method
+# GetKeyProtectorNumericalPassword), it is appended to Machine.SecretReads: with PowerShell module logging on, any of these puts the password in the event log (N1).
+# Win32_EncryptableVolume is faked from the same volumes, with the numbers Windows uses (https://learn.microsoft.com/windows/win32/secprov/win32-encryptablevolume).
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Fakes that change only the fake machine file.')]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '', Justification = 'The fakes declare SupportsShouldProcess like the real commands, and some only record.')]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'Fakes of built-in cmdlets, by design.')]
@@ -13,6 +16,16 @@
 Param ()
 
 $script:TpmTypes = @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey")
+# Win32_EncryptableVolume numbers: key protector types (GetKeyProtectorType), conversion status (GetConversionStatus), protection status, hardware test status
+$script:TypeNumber = @{ Unknown = 0; Tpm = 1; ExternalKey = 2; RecoveryPassword = 3; TpmPin = 4; TpmStartupKey = 5; TpmPinStartupKey = 6; PublicKey = 7; Password = 8; TpmNetworkKey = 9; AdAccountOrGroup = 10 }
+$script:ConversionNumber = @{ FullyDecrypted = 0; FullyEncrypted = 1; EncryptionInProgress = 2; DecryptionInProgress = 3; EncryptionSuspended = 4; DecryptionSuspended = 5; FullyEncryptedWipeInProgress = 1; FullyEncryptedWipeSuspended = 1 }
+$script:WipingNumber = @{ FullyEncryptedWipeInProgress = 2; FullyEncryptedWipeSuspended = 3 }
+$script:ProtectionNumber = @{ Off = 0; On = 1; Unknown = 2 }
+$script:TestNumber = @{ None = 0; Failed = 1; Pending = 2 }
+# Errors the fake returns: FVE_E_LOCKED_VOLUME (also the generic failure), FVE_E_PROTECTOR_EXISTS, FVE_E_KEY_REQUIRED
+$script:ErrorGeneric = [UInt32]2150694912
+$script:ErrorProtectorExists = [UInt32]2150694961
+$script:ErrorKeyRequired = [UInt32]2150694941
 
 Function Get-FakeBLMachine {
     # Reads the fake machine; refuses a machine file outside TEMP
@@ -54,9 +67,17 @@ Function New-FakeBLRecoveryPassword {
     return ("111111-222222-333333-444444-555555-666666-777777-" + ([String]$Machine.Counter).PadLeft(6, "0"))
 }
 
+Function Add-FakeBLSecretRead {
+    # Records that a recovery password entered PowerShell (the caller saves the machine)
+    Param ($Machine, [String] $Text)
+    If ($Machine.ContainsKey("SecretReads") -eq $false) { $Machine.SecretReads = New-Object -TypeName System.Collections.ArrayList }
+    $null = $Machine.SecretReads.Add($Text)
+}
+
 Function ConvertTo-FakeBLVolume {
-    # The object Get-BitLockerVolume returns: the real properties, recovery passwords included, as the real one does
-    Param ($Entry)
+    # The object Get-BitLockerVolume returns: the real properties, recovery passwords included, as the real one does (each one read is recorded; the caller saves the machine)
+    Param ($Machine, $Entry)
+    ForEach ($Protector in @($Entry.KeyProtector | Where-Object { $_.KeyProtectorType -eq "RecoveryPassword" })) { Add-FakeBLSecretRead -Machine $Machine -Text ("Get-BitLockerVolume " + $Entry.MountPoint + " " + $Protector.KeyProtectorId) }
     return [PSCustomObject]@{
         ComputerName         = "FAKE"
         MountPoint           = $Entry.MountPoint
@@ -85,7 +106,9 @@ Function Write-FakeBLRSoP {
 
 Function Write-FakeBLRequiredAction {
     # The real module writes the recovery password in a warning ("ACTIONS REQUIRED: 1. Save this numerical recovery password ...")
-    Param ([String] $Password)
+    Param ($Machine, [String] $Password)
+    Add-FakeBLSecretRead -Machine $Machine -Text "Write-Warning recovery password"
+    Save-FakeBLMachine $Machine
     Write-Warning -Message ("ACTIONS REQUIRED:`r`n`r`n1. Save this numerical recovery password in a secure location away from your computer:`r`n`r`n" + $Password)
 }
 
@@ -97,8 +120,9 @@ Function Get-BitLockerVolume {
     If ($Machine.Throw.ContainsKey("Get-BitLockerVolume")) { throw "Fake: Get-BitLockerVolume failed." }
     # The real command reads everything through Invoke-CimMethod, which a global -WhatIf skips (Inferred from BitLocker.psm1): nothing comes back
     If ($WhatIfPreference -eq $true) { return }
-    If ($null -eq $MountPoint -or $MountPoint.Count -eq 0) { ForEach ($Entry in $Machine.Volumes) { ConvertTo-FakeBLVolume -Entry $Entry }; return }
-    ForEach ($Point in $MountPoint) { ConvertTo-FakeBLVolume -Entry (Get-FakeBLVolumeEntry -Machine $Machine -MountPoint $Point) }
+    If ($null -eq $MountPoint -or $MountPoint.Count -eq 0) { $Result = ForEach ($Entry in $Machine.Volumes) { ConvertTo-FakeBLVolume -Machine $Machine -Entry $Entry } } Else { $Result = ForEach ($Point in $MountPoint) { ConvertTo-FakeBLVolume -Machine $Machine -Entry (Get-FakeBLVolumeEntry -Machine $Machine -MountPoint $Point) } }
+    Save-FakeBLMachine $Machine
+    $Result
 }
 
 Function Add-BitLockerKeyProtector {
@@ -124,9 +148,10 @@ Function Add-BitLockerKeyProtector {
         $Password = New-FakeBLRecoveryPassword -Machine $Machine
         $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $Id; KeyProtectorType = "RecoveryPassword"; RecoveryPassword = $Password })
         Save-FakeBLMachine $Machine
-        Write-FakeBLRequiredAction -Password $Password
+        Write-FakeBLRequiredAction -Machine $Machine -Password $Password
     }
-    ConvertTo-FakeBLVolume -Entry $Entry
+    ConvertTo-FakeBLVolume -Machine $Machine -Entry $Entry
+    Save-FakeBLMachine $Machine
 }
 
 Function Remove-BitLockerKeyProtector {
@@ -142,8 +167,8 @@ Function Remove-BitLockerKeyProtector {
     $Entry.KeyProtector = $Kept
     # The real module disables the protectors (a clear key) when it deletes the last one of an encrypted volume
     If ($Kept.Count -eq 0 -and $Entry.VolumeStatus -ne "FullyDecrypted") { $Entry.ProtectionStatus = "Off" }
+    ConvertTo-FakeBLVolume -Machine $Machine -Entry $Entry
     Save-FakeBLMachine $Machine
-    ConvertTo-FakeBLVolume -Entry $Entry
 }
 
 Function Backup-BitLockerKeyProtector {
@@ -154,7 +179,8 @@ Function Backup-BitLockerKeyProtector {
     Add-FakeBLCall -Machine $Machine -Text ("Backup-BitLockerKeyProtector " + $MountPoint + " " + $KeyProtectorId)
     Save-FakeBLMachine $Machine
     If (Test-FakeBLFail -Machine $Machine -Command "Backup-BitLockerKeyProtector" -Key @($KeyProtectorId, [String]$MountPoint)) { Write-Error -Message ("Fake: backing up " + $KeyProtectorId + " to AD failed."); return }
-    ConvertTo-FakeBLVolume -Entry (Get-FakeBLVolumeEntry -Machine $Machine -MountPoint $MountPoint[0])
+    ConvertTo-FakeBLVolume -Machine $Machine -Entry (Get-FakeBLVolumeEntry -Machine $Machine -MountPoint $MountPoint[0])
+    Save-FakeBLMachine $Machine
 }
 
 Function Enable-BitLocker {
@@ -179,8 +205,9 @@ Function Enable-BitLocker {
     Save-FakeBLMachine $Machine
     # Show-BitLockerRequiredActionsInternal: the first recovery password, in a warning
     $First = @($Entry.KeyProtector | Where-Object { $_.KeyProtectorType -eq "RecoveryPassword" }) | Select-Object -First 1
-    If ($null -ne $First) { Write-FakeBLRequiredAction -Password $First.RecoveryPassword }
-    ConvertTo-FakeBLVolume -Entry $Entry
+    If ($null -ne $First) { Write-FakeBLRequiredAction -Machine $Machine -Password $First.RecoveryPassword }
+    ConvertTo-FakeBLVolume -Machine $Machine -Entry $Entry
+    Save-FakeBLMachine $Machine
 }
 
 Function Disable-BitLocker {
@@ -213,8 +240,8 @@ Function Resume-BitLocker {
     $Entry = Get-FakeBLVolumeEntry -Machine $Machine -MountPoint $MountPoint[0]
     If (Test-FakeBLFail -Machine $Machine -Command "Resume-BitLocker" -Key @($MountPoint)) { Save-FakeBLMachine $Machine; Write-Error -Message "Fake: resuming failed."; return }
     $Entry.ProtectionStatus = "On"
+    ConvertTo-FakeBLVolume -Machine $Machine -Entry $Entry
     Save-FakeBLMachine $Machine
-    ConvertTo-FakeBLVolume -Entry $Entry
 }
 
 Function Enable-BitLockerAutoUnlock {
@@ -228,6 +255,8 @@ Function Enable-BitLockerAutoUnlock {
     $Machine.Counter = [Int32]$Machine.Counter + 1
     $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = ("{AUTO-" + $Machine.Counter + "}"); KeyProtectorType = "ExternalKey"; RecoveryPassword = "" })
     $Entry.AutoUnlockEnabled = $true
+    # The real command returns Get-BitLockerVolume for the volume
+    ConvertTo-FakeBLVolume -Machine $Machine -Entry $Entry
     Save-FakeBLMachine $Machine
 }
 
@@ -257,6 +286,20 @@ Function Get-Tpm {
     return [PSCustomObject]$Machine.Tpm
 }
 
+Function Get-FakeBLDriveLetter {
+    # The drive letter Win32_EncryptableVolume reports (C:), or null for a volume without one
+    Param ($Entry)
+    If ([String]$Entry.MountPoint -match '^([A-Za-z]:)\\?$') { return $Matches[1].ToUpperInvariant() }
+    return $null
+}
+
+Function Get-FakeBLDeviceId {
+    # The volume's device ID, from its position on the fake machine
+    Param ($Machine, $Entry)
+    If ([String]$Entry.MountPoint -like "\\?\Volume*") { return [String]$Entry.MountPoint }
+    return ("\\?\Volume{FAKE-" + [Array]::IndexOf(@($Machine.Volumes), $Entry) + "}\")
+}
+
 Function Get-CimInstance {
     [CmdletBinding()]
     Param ($ClassName, $Namespace, $Filter)
@@ -264,25 +307,155 @@ Function Get-CimInstance {
     Switch ($ClassName) {
         "Win32_Tpm" { return [PSCustomObject]@{ SpecVersion = $Machine.SpecVersion } }
         "Win32_EncryptableVolume" {
-            If ([String]$Filter -notmatch "DriveLetter = '([A-Z]:)'") { throw ("Fake: unexpected filter " + $Filter) }
-            return [PSCustomObject]@{ DriveLetter = $Matches[1] }
+            If ($Machine.Throw.ContainsKey("Win32_EncryptableVolume")) { throw "Fake: Win32_EncryptableVolume can't be read." }
+            $Letter = $null
+            If ($null -ne $Filter) {
+                If ([String]$Filter -notmatch "^DriveLetter = '([A-Z]:)'$") { throw ("Fake: unexpected filter " + $Filter) }
+                $Letter = $Matches[1]
+            }
+            ForEach ($Entry in $Machine.Volumes) {
+                $Drive = Get-FakeBLDriveLetter -Entry $Entry
+                If ($null -eq $Letter -or $Drive -eq $Letter) { [PSCustomObject]@{ DriveLetter = $Drive; DeviceID = (Get-FakeBLDeviceId -Machine $Machine -Entry $Entry) } }
+            }
+            return
+        }
+        "Win32_Volume" {
+            ForEach ($Entry in $Machine.Volumes) {
+                $Name = [String]$Entry.MountPoint
+                If ($Name.EndsWith("\") -eq $false) { $Name = $Name + "\" }
+                [PSCustomObject]@{ DriveLetter = (Get-FakeBLDriveLetter -Entry $Entry); Name = $Name; DeviceID = (Get-FakeBLDeviceId -Machine $Machine -Entry $Entry) }
+            }
+            return
         }
     }
     throw ("FAKE GUARD: unexpected Get-CimInstance " + $Namespace + " " + $ClassName)
 }
 
 Function Invoke-CimMethod {
+    # Win32_EncryptableVolume methods on the fake machine. Reads return what Windows returns; changes are recorded in Calls as "Invoke-CimMethod C: Method [ID]".
+    # Machine.Fail["Invoke-CimMethod-<Method>"] lists the mount points or protector IDs (or *) for which the method returns an error code.
     [CmdletBinding(SupportsShouldProcess = $true)]
     Param ($InputObject, $MethodName, $Arguments)
     $Machine = Get-FakeBLMachine
+    # Like the real cmdlet, -WhatIf skips every method, even a read
     If ($PSCmdlet.ShouldProcess([String]$MethodName) -eq $false) { return }
-    $Point = [String]$InputObject.DriveLetter
-    Add-FakeBLCall -Machine $Machine -Text ("Invoke-CimMethod " + $Point + " " + $MethodName)
-    $Entry = Get-FakeBLVolumeEntry -Machine $Machine -MountPoint $Point
-    If (Test-FakeBLFail -Machine $Machine -Command ("Invoke-CimMethod-" + $MethodName) -Key @($Point)) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = [UInt32]2150694912 } }
-    If (@("Encrypt", "ResumeConversion") -contains $MethodName) { $Entry.VolumeStatus = "EncryptionInProgress" } Else { throw ("FAKE GUARD: unexpected method " + $MethodName) }
+    $Entry = $null
+    ForEach ($Item in $Machine.Volumes) { If ((Get-FakeBLDeviceId -Machine $Machine -Entry $Item) -eq [String]$InputObject.DeviceID) { $Entry = $Item } }
+    If ($null -eq $Entry) { throw ("Fake: no volume " + $InputObject.DeviceID) }
+    $Point = [String](Get-FakeBLDriveLetter -Entry $Entry)
+    [String] $Id = ""
+    If ($null -ne $Arguments -and $Arguments.ContainsKey("VolumeKeyProtectorID")) { $Id = [String]$Arguments["VolumeKeyProtectorID"] }
+    [Boolean] $Fail = Test-FakeBLFail -Machine $Machine -Command ("Invoke-CimMethod-" + $MethodName) -Key @($Point, $Id)
+    $Protector = $null
+    ForEach ($Item in $Entry.KeyProtector) { If ($Item.KeyProtectorId -eq $Id) { $Protector = $Item } }
+    # Reads: nothing is recorded in Calls
+    Switch ($MethodName) {
+        "GetLockStatus" { If ($Fail) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }; return [PSCustomObject]@{ ReturnValue = [UInt32]0; LockStatus = [UInt32]([Int32]($Entry.LockStatus -eq "Locked")) } }
+        "GetConversionStatus" {
+            If ($Fail -or $Entry.LockStatus -eq "Locked") { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            $Conversion = 99; If ($script:ConversionNumber.ContainsKey([String]$Entry.VolumeStatus)) { $Conversion = $script:ConversionNumber[[String]$Entry.VolumeStatus] }
+            $Wiping = 0; If ($script:WipingNumber.ContainsKey([String]$Entry.VolumeStatus)) { $Wiping = $script:WipingNumber[[String]$Entry.VolumeStatus] }
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; ConversionStatus = [UInt32]$Conversion; EncryptionPercentage = [UInt32]$Entry.EncryptionPercentage; EncryptionFlags = [UInt32]0; WipingStatus = [UInt32]$Wiping; WipingPercentage = [UInt32]0 }
+        }
+        "GetProtectionStatus" { If ($Fail) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }; return [PSCustomObject]@{ ReturnValue = [UInt32]0; ProtectionStatus = [UInt32]$script:ProtectionNumber[[String]$Entry.ProtectionStatus] } }
+        "GetKeyProtectors" {
+            If ($Fail) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            [String[]] $Ids = @($Entry.KeyProtector | Where-Object { $null -eq $Arguments -or $Arguments.ContainsKey("KeyProtectorType") -eq $false -or $script:TypeNumber[[String]$_.KeyProtectorType] -eq [Int32]$Arguments["KeyProtectorType"] } | ForEach-Object { [String]$_.KeyProtectorId })
+            # Windows returns no array at all when there are no protectors
+            If ($Ids.Count -eq 0) { return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $null } }
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $Ids }
+        }
+        "GetKeyProtectorType" { If ($Fail -or $null -eq $Protector) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }; return [PSCustomObject]@{ ReturnValue = [UInt32]0; KeyProtectorType = [UInt32]$script:TypeNumber[[String]$Protector.KeyProtectorType] } }
+        "IsAutoUnlockEnabled" {
+            # The operating system volume has no auto-unlock setting; Windows returns an error for it
+            If ($Fail -or $Entry.VolumeType -eq "OperatingSystem") { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; IsAutoUnlockEnabled = ($Entry.AutoUnlockEnabled -eq $true); VolumeKeyProtectorID = "" }
+        }
+        "GetHardwareTestStatus" {
+            If ($Fail) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            $Test = "None"; If ($Entry.ContainsKey("HardwareTest") -and [String]::IsNullOrEmpty($Entry.HardwareTest) -eq $false) { $Test = [String]$Entry.HardwareTest }
+            $TestError = [UInt32]0; If ($Test -eq "Failed") { $TestError = [UInt32]2150105091 }
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; TestStatus = [UInt32]$script:TestNumber[$Test]; TestError = $TestError }
+        }
+    }
+    # Everything else is recorded
+    $Text = "Invoke-CimMethod " + $Point + " " + $MethodName
+    If (@("BackupRecoveryInformationToActiveDirectory", "DeleteKeyProtector", "GetKeyProtectorNumericalPassword") -contains $MethodName) { $Text = $Text + " " + $Id }
+    Add-FakeBLCall -Machine $Machine -Text $Text
+    If ($Fail) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+    Switch ($MethodName) {
+        "GetKeyProtectorNumericalPassword" {
+            Add-FakeBLSecretRead -Machine $Machine -Text ("GetKeyProtectorNumericalPassword " + $Point + " " + $Id)
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; NumericalPassword = [String]$Protector.RecoveryPassword }
+        }
+        "ProtectKeyWithNumericalPassword" {
+            # A password passed in would have come from PowerShell
+            If ($null -ne $Arguments -and [String]::IsNullOrEmpty([String]$Arguments["NumericalPassword"]) -eq $false) { Add-FakeBLSecretRead -Machine $Machine -Text ("ProtectKeyWithNumericalPassword " + $Point) }
+            $Machine.Counter = [Int32]$Machine.Counter + 1
+            $NewId = "{ADDED-" + $Machine.Counter + "}"
+            $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $NewId; KeyProtectorType = "RecoveryPassword"; RecoveryPassword = (New-FakeBLRecoveryPassword -Machine $Machine) })
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $NewId }
+        }
+        "BackupRecoveryInformationToActiveDirectory" {
+            Save-FakeBLMachine $Machine
+            If ($null -eq $Protector -or $Protector.KeyProtectorType -ne "RecoveryPassword") { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+        }
+        "ProtectKeyWithTPM" {
+            # At most one TPM-type protector per volume (FVE_E_PROTECTOR_EXISTS)
+            If (@($Entry.KeyProtector | Where-Object { $script:TpmTypes -contains $_.KeyProtectorType }).Count -gt 0) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorProtectorExists } }
+            $Machine.Counter = [Int32]$Machine.Counter + 1
+            $NewId = "{ADDED-" + $Machine.Counter + "}"
+            $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $NewId; KeyProtectorType = "Tpm"; RecoveryPassword = "" })
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $NewId }
+        }
+        "DeleteKeyProtector" {
+            If ($null -eq $Protector) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            # The last protector of an encrypted volume can't be deleted (FVE_E_KEY_REQUIRED)
+            If (@($Entry.KeyProtector).Count -eq 1 -and $Entry.VolumeStatus -ne "FullyDecrypted") { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorKeyRequired } }
+            $Kept = New-Object -TypeName System.Collections.ArrayList
+            ForEach ($Item in $Entry.KeyProtector) { If ($Item.KeyProtectorId -ne $Id) { $null = $Kept.Add($Item) } }
+            $Entry.KeyProtector = $Kept
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+        }
+        "EncryptAfterHardwareTest" {
+            # Needs a TPM-type protector; the hardware test then waits for the next restart
+            If (@($Entry.KeyProtector | Where-Object { $script:TpmTypes -contains $_.KeyProtectorType }).Count -eq 0) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            $Entry.HardwareTest = "Pending"
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+        }
+        { @("Encrypt", "ResumeConversion") -contains $_ } {
+            $Entry.VolumeStatus = "EncryptionInProgress"
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+        }
+        "EnableKeyProtectors" {
+            If (@($Entry.KeyProtector).Count -eq 0) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            $Entry.ProtectionStatus = "On"
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+        }
+        "ProtectKeyWithExternalKey" {
+            $Machine.Counter = [Int32]$Machine.Counter + 1
+            $NewId = "{AUTO-" + $Machine.Counter + "}"
+            $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $NewId; KeyProtectorType = "ExternalKey"; RecoveryPassword = "" })
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $NewId }
+        }
+        "EnableAutoUnlock" {
+            If ($null -eq $Protector -or $Protector.KeyProtectorType -ne "ExternalKey") { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            $Entry.AutoUnlockEnabled = $true
+            Save-FakeBLMachine $Machine
+            return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+        }
+    }
     Save-FakeBLMachine $Machine
-    return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
+    throw ("FAKE GUARD: unexpected method " + $MethodName)
 }
 
 Function Get-WmiObject {

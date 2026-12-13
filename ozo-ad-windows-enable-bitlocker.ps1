@@ -26,7 +26,9 @@
 
     The operating system volume gets a TPM protector and a recovery password; any TPM-type protector (TPM, TPM and PIN, TPM and startup key, TPM and PIN and startup key) is accepted. Data volumes get a recovery password and automatic unlocking, and are processed only once the operating system volume is fully encrypted. Every recovery password is backed up to Active Directory on every run. Missing protectors are added to an encrypted volume in place: the script never decrypts a volume and never suspends BitLocker. A volume whose BitLocker protection is suspended is left alone with a warning. A volume that is encrypted with a clear key and no protectors (Windows device encryption waiting for activation) is activated. Paused encryption is resumed. A volume that is decrypting, is locked, or is in an unknown state is reported as a failure.
 
-    Starting encryption of the operating system volume needs a restart, for the BitLocker hardware test. The script restarts the computer only when that restart is needed and the Restart parameter is given; otherwise it exits with 3010.
+    Starting encryption of the operating system volume needs a restart, for the BitLocker hardware test. The script restarts the computer only when that restart is needed and the Restart parameter is given; otherwise it exits with 3010. If the hardware test failed, the script reports a failure and doesn't restart the computer for it.
+
+    The script reads and changes volumes through the Win32_EncryptableVolume WMI class rather than through the BitLocker module's commands, so no recovery password ever passes through PowerShell, where module logging would record it.
     .PARAMETER GPOName
     The name of the group policy containing the BitLocker settings. The script will proceed only if this GPO is applied.
     .PARAMETER Restart
@@ -36,7 +38,7 @@
     .PARAMETER WhatIf
     Shows what the script would change, without changing anything. The script still reads the Group Policy results, Secure Boot, the TPM and the volumes, and logs its messages.
     .PARAMETER Confirm
-    Prompts you for confirmation before each change to a volume, each recovery password backup and the restart.
+    Prompts you for confirmation before each change to a volume, each recovery password backup and the restart. When you decline a step, the later steps for that volume don't run.
     .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -NonInteractive -NoProfile -File ozo-ad-windows-enable-bitlocker.ps1 -GPOName "OZO BitLocker Settings Policy" -SkipSecureBootCheck
     .EXAMPLE
@@ -46,7 +48,7 @@
     .OUTPUTS
     None. The script writes its messages to the event log and to the verbose stream. It never writes a recovery password to any stream.
 
-    The exit code is 0 on success: every volume is compliant, encrypting, or suspended (with a warning); also with the WhatIf parameter, and when the Restart parameter started a needed restart. It is 3010 when the operating system volume needs a restart for the BitLocker hardware test and the Restart parameter wasn't given. It is 1 when a check or a change fails, or a volume is decrypting, locked or in an unknown state. Started from 32-bit Windows PowerShell on 64-bit Windows, the script runs itself again in 64-bit Windows PowerShell and exits with that run's exit code.
+    The exit code is 0 on success: every volume is compliant, encrypting, or suspended (with a warning); also with the WhatIf parameter, and when the Restart parameter started a needed restart. It is 3010 when the operating system volume needs a restart for the BitLocker hardware test and the Restart parameter wasn't given. It is 1 when a check or a change fails, a volume is decrypting, locked or in an unknown state, or the BitLocker hardware test failed. Started from 32-bit Windows PowerShell on 64-bit Windows, the script runs itself again in 64-bit Windows PowerShell and exits with that run's exit code.
     .LINK
     https://github.com/onezeroone-dev/OZO-AD-Windows-Enable-BitLocker/blob/main/README.md
     .NOTES
@@ -287,9 +289,9 @@ Function Invoke-OZO64BitRelaunch {
 Function Import-OZOBitLockerModule {
     <#
         .SYNOPSIS
-        Imports the BitLocker and TrustedPlatformModule modules; returns false when either can't be imported.
+        Imports the BitLocker, TrustedPlatformModule, SecureBoot and Storage modules from System32; returns false when any can't be imported.
         .DESCRIPTION
-        Turns -WhatIf off for the import, so that a script module imports completely even when the script runs with -WhatIf.
+        Imports each module by its full path under System32\WindowsPowerShell\v1.0\Modules, never by name, so a module of the same name earlier in PSModulePath (for example in the user's Documents folder) can't stand in for it. The BitLocker module is imported as a check that BitLocker is installed; the script reads and changes volumes through Win32_EncryptableVolume. Turns -WhatIf off for the import, so that a script module imports completely even when the script runs with -WhatIf.
     #>
     # Parameters
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'powershell.exe -File script -WhatIf sets a global WhatIfPreference that script modules read; it is turned off for the import and restored in Finally.')]
@@ -298,16 +300,18 @@ Function Import-OZOBitLockerModule {
     Param ()
     # Control variable
     [Boolean] $Return = $true
+    # Set the folder of Windows' own modules, from System32, not from a variable unelevated code can change
+    [String] $Modules = Join-Path -Path ([Environment]::SystemDirectory) -ChildPath "WindowsPowerShell\v1.0\Modules"
     # Save the global -WhatIf preference and turn it off, here and globally
     [Boolean] $SavedWhatIf = $global:WhatIfPreference
     $WhatIfPreference = $false
     Try {
         $global:WhatIfPreference = $false
         # Iterate over the modules
-        ForEach ($Name in @("BitLocker", "TrustedPlatformModule")) {
-            # Try to quietly import the module
+        ForEach ($Name in @("BitLocker", "TrustedPlatformModule", "SecureBoot", "Storage")) {
+            # Try to quietly import the module by its full path
             Try {
-                Import-Module -Name $Name -ErrorAction Stop -Verbose:$false *> $null
+                Import-Module -Name (Join-Path -Path $Modules -ChildPath $Name) -ErrorAction Stop -Verbose:$false *> $null
                 # Success
             } Catch {
                 # Failure; log an error
@@ -529,23 +533,282 @@ Function Test-OZOTpm {
     return $true
 }
 
+# Get-OZOEncryptableVolume function
+Function Get-OZOEncryptableVolume {
+    <#
+        .SYNOPSIS
+        Returns the Win32_EncryptableVolume instance for one drive letter; throws when there is none.
+        .PARAMETER MountPoint
+        Specifies the volume's drive letter, for example C:.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([Object])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z]:$')][String] $MountPoint
+    )
+    # Read the volume; Get-CimInstance only reads, so -WhatIf doesn't affect it
+    $Volume = @(Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume" -Filter ("DriveLetter = '" + $MountPoint.ToUpperInvariant() + "'") -ErrorAction Stop)
+    # Determine if there is no such volume
+    If ($Volume.Count -eq 0) {
+        throw ("No BitLocker volume has the drive letter " + $MountPoint + ".")
+    }
+    # Return the instance
+    return $Volume[0]
+}
+
+# Get-OZOVolumeProperty function
+Function Get-OZOVolumeProperty {
+    <#
+        .SYNOPSIS
+        Calls one Win32_EncryptableVolume method that reads state, and returns its result; throws when the method reports an error.
+        .DESCRIPTION
+        Accepts only methods that change nothing and return no recovery password, so PowerShell module logging never records one. Runs even under -WhatIf, which would make Invoke-CimMethod skip the read.
+        .PARAMETER Volume
+        Specifies the Win32_EncryptableVolume instance.
+        .PARAMETER MethodName
+        Specifies the method.
+        .PARAMETER Arguments
+        Specifies the method's arguments.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([Object])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidateNotNull()][Object] $Volume,
+        [Parameter(Mandatory = $true)][ValidateSet("GetLockStatus", "GetConversionStatus", "GetProtectionStatus", "GetKeyProtectors", "GetKeyProtectorType", "IsAutoUnlockEnabled", "GetHardwareTestStatus")][String] $MethodName,
+        [Parameter(Mandatory = $false)][Hashtable] $Arguments = @{}
+    )
+    # Build the call; Arguments only when there are any
+    [Hashtable] $Call = @{ InputObject = $Volume; MethodName = $MethodName }
+    # Determine if there are arguments
+    If ($Arguments.Count -gt 0) {
+        # Arguments given; pass them on
+        $Call["Arguments"] = $Arguments
+    }
+    # Call the method, with -WhatIf off for this read
+    $Result = Invoke-CimMethod @Call -WhatIf:$false -Confirm:$false -Verbose:$false -ErrorAction Stop
+    # Determine if the method returned nothing, or an error
+    If ($null -eq $Result -or [UInt32]$Result.ReturnValue -ne 0) {
+        [String] $Code = "nothing"
+        # Determine if there is a return value to report
+        If ($null -ne $Result) {
+            # Return value present; report it in hexadecimal
+            $Code = "0x" + ([UInt32]$Result.ReturnValue).ToString("X8")
+        }
+        throw ("Win32_EncryptableVolume." + $MethodName + " returned " + $Code + ".")
+    }
+    # Return the result
+    return $Result
+}
+
+# Invoke-OZOVolumeMethod function
+Function Invoke-OZOVolumeMethod {
+    <#
+        .SYNOPSIS
+        Calls one Win32_EncryptableVolume method that changes a volume or backs up a recovery password, and returns its result; throws when the method reports an error.
+        .DESCRIPTION
+        Asks nothing itself: every caller asks ShouldProcess first. No method here takes or returns a recovery password: a new recovery password is generated by Windows (NumericalPassword is null), so PowerShell module logging never records one.
+        .PARAMETER MountPoint
+        Specifies the volume's drive letter, for example C:.
+        .PARAMETER MethodName
+        Specifies the method.
+        .PARAMETER Arguments
+        Specifies the method's arguments.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([Object])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z]:$')][String] $MountPoint,
+        [Parameter(Mandatory = $true)][ValidateSet("ProtectKeyWithNumericalPassword", "BackupRecoveryInformationToActiveDirectory", "ProtectKeyWithTPM", "DeleteKeyProtector", "EncryptAfterHardwareTest", "Encrypt", "ResumeConversion", "EnableKeyProtectors", "ProtectKeyWithExternalKey", "EnableAutoUnlock")][String] $MethodName,
+        [Parameter(Mandatory = $false)][Hashtable] $Arguments = @{}
+    )
+    # Build the call; Arguments only when there are any
+    [Hashtable] $Call = @{ InputObject = (Get-OZOEncryptableVolume -MountPoint $MountPoint); MethodName = $MethodName }
+    # Determine if there are arguments
+    If ($Arguments.Count -gt 0) {
+        # Arguments given; pass them on
+        $Call["Arguments"] = $Arguments
+    }
+    # Call the method; the caller already asked ShouldProcess, so -WhatIf and -Confirm are off here
+    $Result = Invoke-CimMethod @Call -WhatIf:$false -Confirm:$false -Verbose:$false -ErrorAction Stop
+    # Determine if the method returned nothing, or an error
+    If ($null -eq $Result -or [UInt32]$Result.ReturnValue -ne 0) {
+        [String] $Code = "nothing"
+        # Determine if there is a return value to report
+        If ($null -ne $Result) {
+            # Return value present; report it in hexadecimal
+            $Code = "0x" + ([UInt32]$Result.ReturnValue).ToString("X8")
+        }
+        throw ("Win32_EncryptableVolume." + $MethodName + " returned " + $Code + ".")
+    }
+    # Return the result
+    return $Result
+}
+
+# Get-OZOKeyProtector function
+Function Get-OZOKeyProtector {
+    <#
+        .SYNOPSIS
+        Returns the key protectors of one volume, each with Type and Id only; never a recovery password.
+        .PARAMETER Volume
+        Specifies the Win32_EncryptableVolume instance.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidateNotNull()][Object] $Volume
+    )
+    # The key protector types, in the order of Win32_EncryptableVolume.GetKeyProtectorType's numbers
+    [String[]] $TypeNames = @("Unknown", "Tpm", "ExternalKey", "RecoveryPassword", "TpmPin", "TpmStartupKey", "TpmPinStartupKey", "PublicKey", "Password", "TpmNetworkKey", "AdAccountOrGroup")
+    # Read the protector IDs; Windows returns none at all when the volume has no protectors
+    [String[]] $Ids = @((Get-OZOVolumeProperty -Volume $Volume -MethodName "GetKeyProtectors").VolumeKeyProtectorID | Where-Object { [String]::IsNullOrEmpty($_) -eq $false })
+    # Iterate over the protectors
+    ForEach ($Id in $Ids) {
+        # Read the protector's type
+        [Int32] $Number = [Int32](Get-OZOVolumeProperty -Volume $Volume -MethodName "GetKeyProtectorType" -Arguments @{ VolumeKeyProtectorID = $Id }).KeyProtectorType
+        [String] $Type = "Unknown"
+        # Determine if the type is one this script knows
+        If ($Number -ge 0 -and $Number -lt $TypeNames.Count) {
+            # Known type; use its name
+            $Type = $TypeNames[$Number]
+        }
+        # Return the protector
+        [PSCustomObject]@{ Type = $Type; Id = $Id }
+    }
+}
+
+# ConvertTo-OZOVolumeSnapshot function
+Function ConvertTo-OZOVolumeSnapshot {
+    <#
+        .SYNOPSIS
+        Reads one Win32_EncryptableVolume with a drive letter and returns its snapshot, without any recovery password.
+        .PARAMETER Volume
+        Specifies the Win32_EncryptableVolume instance.
+        .PARAMETER SystemDrive
+        Specifies the drive letter of the operating system volume, for example C:.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidateNotNull()][Object] $Volume,
+        [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z]:$')][String] $SystemDrive
+    )
+    [String] $Point = ([String]$Volume.DriveLetter).ToUpperInvariant()
+    # The operating system volume is the one Windows runs from, as the BitLocker module decides it
+    [Boolean] $IsOS = ($Point -eq $SystemDrive.ToUpperInvariant())
+    # Read the lock status: 0 unlocked, 1 locked
+    [String] $LockStatus = @{ 0 = "Unlocked"; 1 = "Locked" }[[Int32](Get-OZOVolumeProperty -Volume $Volume -MethodName "GetLockStatus").LockStatus]
+    # Determine if the lock status isn't one this script knows
+    If ([String]::IsNullOrEmpty($LockStatus) -eq $true) {
+        $LockStatus = "Unknown"
+    }
+    # Control variables; a locked volume's conversion status can't be read, as in the BitLocker module
+    [String] $VolumeStatus = ""
+    $Percentage = $null
+    # Determine if the volume is unlocked
+    If ($LockStatus -eq "Unlocked") {
+        # Unlocked; read the conversion status, and name it as the BitLocker module does (a wipe of free space shows as FullyEncryptedWipe*)
+        $Conversion = Get-OZOVolumeProperty -Volume $Volume -MethodName "GetConversionStatus"
+        $Percentage = [Int32]$Conversion.EncryptionPercentage
+        $VolumeStatus = @{ 0 = "FullyDecrypted"; 1 = "FullyEncrypted"; 2 = "EncryptionInProgress"; 3 = "DecryptionInProgress"; 4 = "EncryptionSuspended"; 5 = "DecryptionSuspended" }[[Int32]$Conversion.ConversionStatus]
+        # Determine if the conversion status isn't one this script knows
+        If ([String]::IsNullOrEmpty($VolumeStatus) -eq $true) {
+            $VolumeStatus = "Unknown" + [String]$Conversion.ConversionStatus
+        } ElseIf ($VolumeStatus -eq "FullyEncrypted" -and [Int32]$Conversion.WipingStatus -eq 2) {
+            $VolumeStatus = "FullyEncryptedWipeInProgress"
+        } ElseIf ($VolumeStatus -eq "FullyEncrypted" -and [Int32]$Conversion.WipingStatus -eq 3) {
+            $VolumeStatus = "FullyEncryptedWipeSuspended"
+        }
+    }
+    # Read the protection status: 0 off, 1 on, 2 unknown
+    [String] $ProtectionStatus = @{ 0 = "Off"; 1 = "On" }[[Int32](Get-OZOVolumeProperty -Volume $Volume -MethodName "GetProtectionStatus").ProtectionStatus]
+    # Determine if the protection status is unknown
+    If ([String]::IsNullOrEmpty($ProtectionStatus) -eq $true) {
+        $ProtectionStatus = "Unknown"
+    }
+    # Control variables
+    [Boolean] $AutoUnlockEnabled = $false
+    [String] $HardwareTest = "None"
+    [String] $HardwareTestError = "0x00000000"
+    # Determine if this is the operating system volume
+    If ($IsOS -eq $true) {
+        # Operating system volume; try to read the BitLocker hardware test status: 0 none pending or failed, 1 failed, 2 pending
+        Try {
+            $Test = Get-OZOVolumeProperty -Volume $Volume -MethodName "GetHardwareTestStatus"
+            $HardwareTest = @{ 0 = "None"; 1 = "Failed"; 2 = "Pending" }[[Int32]$Test.TestStatus]
+            $HardwareTestError = "0x" + ([UInt32]$Test.TestError).ToString("X8")
+            # Determine if the status isn't one this script knows
+            If ([String]::IsNullOrEmpty($HardwareTest) -eq $true) {
+                $HardwareTest = "Unknown"
+            }
+            # Success
+        } Catch {
+            # Failure; the status stays unknown, which counts as pending
+            $HardwareTest = "Unknown"
+            Write-Verbose -Message ("Unable to read the BitLocker hardware test status of " + $Point + ". " + $_.Exception.Message)
+        }
+    } Else {
+        # Data volume; try to read whether it unlocks automatically
+        Try {
+            $AutoUnlockEnabled = ((Get-OZOVolumeProperty -Volume $Volume -MethodName "IsAutoUnlockEnabled").IsAutoUnlockEnabled -eq $true)
+            # Success
+        } Catch {
+            # Failure; as in the BitLocker module, this means the setting doesn't apply to the volume
+            Write-Verbose -Message ("Unable to read whether " + $Point + " unlocks automatically. " + $_.Exception.Message)
+        }
+    }
+    # Try to read the protectors
+    $Protectors = @()
+    Try {
+        $Protectors = @(Get-OZOKeyProtector -Volume $Volume)
+        # Success
+    } Catch {
+        # Failure; determine if the volume is unlocked, where this is an error
+        If ($LockStatus -eq "Unlocked") {
+            throw
+        }
+        # Volume is locked, which the script refuses anyway; leave the protectors out
+        Write-Verbose -Message ("Unable to read the key protectors of locked volume " + $Point + ". " + $_.Exception.Message)
+    }
+    # Return the snapshot
+    [PSCustomObject]@{
+        MountPoint           = $Point
+        VolumeType           = @{ $true = "OperatingSystem"; $false = "Data" }[$IsOS]
+        VolumeStatus         = $VolumeStatus
+        ProtectionStatus     = $ProtectionStatus
+        LockStatus           = $LockStatus
+        EncryptionPercentage = $Percentage
+        AutoUnlockEnabled    = $AutoUnlockEnabled
+        DriveType            = [String](Get-Volume -DriveLetter $Point[0] -ErrorAction Stop).DriveType
+        HardwareTest         = $HardwareTest
+        HardwareTestError    = $HardwareTestError
+        Protectors           = $Protectors
+    }
+}
+
 # Get-OZOBitLockerVolume function
 Function Get-OZOBitLockerVolume {
     <#
         .SYNOPSIS
         Reads the BitLocker volumes that have a drive letter and returns a snapshot of each, without any recovery password.
         .DESCRIPTION
-        Each snapshot has MountPoint, VolumeType, VolumeStatus, ProtectionStatus, LockStatus, EncryptionPercentage, AutoUnlockEnabled, DriveType and Protectors (each with Type and Id). Volumes without a drive letter are left out; a volume mounted in a folder is left out with a warning. Turns -WhatIf off for the read: the BitLocker module reads every value through Invoke-CimMethod, which -WhatIf would skip. Throws when the volumes can't be read.
+        Each snapshot has MountPoint, VolumeType, VolumeStatus, ProtectionStatus, LockStatus, EncryptionPercentage, AutoUnlockEnabled, DriveType, HardwareTest (None, Failed, Pending or Unknown; operating system volume only), HardwareTestError and Protectors (each with Type and Id). Reads through Win32_EncryptableVolume, never through the BitLocker module, which passes every recovery password through PowerShell, where module logging would record it. Volumes without a drive letter are left out; a volume mounted in a folder is left out with a warning. Turns -WhatIf off for the read. Throws when the volumes can't be read.
         .PARAMETER MountPoint
         Specifies one drive letter to read again, for example C:. By default, every volume is read.
     #>
     # Parameters
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'powershell.exe -File script -WhatIf sets a global WhatIfPreference that the BitLocker script module reads; it is turned off for the read and restored in Finally.')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'powershell.exe -File script -WhatIf sets a global WhatIfPreference that script and CDXML modules read; it is turned off for the read and restored in Finally.')]
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
     Param (
         [Parameter(Mandatory = $false)][AllowEmptyString()][String] $MountPoint = ""
     )
+    # Set the drive letter of the operating system volume, from System32, not from the SystemDrive variable, which unelevated code can change
+    [String] $SystemDrive = [System.IO.Path]::GetPathRoot([Environment]::SystemDirectory).Substring(0, 2).ToUpperInvariant()
     # Save the global -WhatIf preference and turn it off, here and globally
     [Boolean] $SavedWhatIf = $global:WhatIfPreference
     $WhatIfPreference = $false
@@ -554,33 +817,36 @@ Function Get-OZOBitLockerVolume {
         # Determine if one volume was asked for
         If ([String]::IsNullOrEmpty($MountPoint) -eq $false) {
             # One volume; read it
-            $Volumes = @(Get-BitLockerVolume -MountPoint $MountPoint -ErrorAction Stop)
+            $Volumes = @(Get-OZOEncryptableVolume -MountPoint $MountPoint.Substring(0, 2))
         } Else {
             # Every volume; read them
-            $Volumes = @(Get-BitLockerVolume -ErrorAction Stop)
+            $Volumes = @(Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume" -ErrorAction Stop)
         }
+        # Control variable; the mount points of every volume, read only when a volume has no drive letter
+        $Mounts = $null
         # Iterate over the volumes
         ForEach ($Volume in $Volumes) {
-            [String] $Point = [String]$Volume.MountPoint
-            # Determine if the volume has a drive letter (C: or C:\)
-            If ($Point -match '^[A-Za-z]:\\?$') {
-                # Volume has a drive letter; read its drive type
-                [String] $DriveType = [String](Get-Volume -DriveLetter $Point[0] -ErrorAction Stop).DriveType
-                # Return the snapshot; the protectors keep their type and ID only, never a recovery password
-                [PSCustomObject]@{
-                    MountPoint           = $Point.Substring(0, 2).ToUpperInvariant()
-                    VolumeType           = [String]$Volume.VolumeType
-                    VolumeStatus         = [String]$Volume.VolumeStatus
-                    ProtectionStatus     = [String]$Volume.ProtectionStatus
-                    LockStatus           = [String]$Volume.LockStatus
-                    EncryptionPercentage = $Volume.EncryptionPercentage
-                    AutoUnlockEnabled    = ($Volume.AutoUnlockEnabled -eq $true)
-                    DriveType            = $DriveType
-                    Protectors           = @($Volume.KeyProtector | Where-Object { $null -ne $_ } | ForEach-Object { [PSCustomObject]@{ Type = [String]$_.KeyProtectorType; Id = [String]$_.KeyProtectorId } })
+            # Determine if the volume has a drive letter
+            If ([String]$Volume.DriveLetter -match '^[A-Za-z]:$') {
+                # Volume has a drive letter; return its snapshot
+                ConvertTo-OZOVolumeSnapshot -Volume $Volume -SystemDrive $SystemDrive
+            } Else {
+                # No drive letter; try to find out whether it is mounted in a folder
+                Try {
+                    # Determine if the mount points haven't been read yet
+                    If ($null -eq $Mounts) {
+                        $Mounts = @(Get-CimInstance -ClassName "Win32_Volume" -ErrorAction Stop)
+                    }
+                    # Iterate over the volume's folder mount points
+                    ForEach ($Name in @($Mounts | Where-Object { [String]$_.DeviceID -eq [String]$Volume.DeviceID } | ForEach-Object { [String]$_.Name } | Where-Object { $_ -match '^[A-Za-z]:\\.+' })) {
+                        # Volume is mounted in a folder; warn and leave it out
+                        Write-OZOProvider -Message ($Name.TrimEnd("\") + " is a volume mounted in a folder; skipping.") -Level "Warning"
+                    }
+                    # Success
+                } Catch {
+                    # Failure; the volume is left out either way
+                    Write-OZOProvider -Message ("Unable to read where volume " + [String]$Volume.DeviceID + " is mounted; skipping it. " + $_.Exception.Message) -Level "Warning"
                 }
-            } ElseIf ($Point -match '^[A-Za-z]:\\.+') {
-                # Volume is mounted in a folder; warn and leave it out
-                Write-OZOProvider -Message ($Point + " is a volume mounted in a folder; skipping.") -Level "Warning"
             }
         }
     } Finally {
@@ -595,7 +861,7 @@ Function Get-OZOVolumeAction {
         .SYNOPSIS
         Decides what to do with one volume, from its snapshot. Changes nothing.
         .DESCRIPTION
-        Returns one of: Skip (not a fixed volume), Refuse (locked, decrypting or unknown), Encrypt, PendingRestart (protectors in place, waiting for the hardware-test restart), Compliant, FixProtectors (encrypted, protectors missing), Activate (clear key, no protectors), Suspended (protection suspended, protectors present), InProgress (encrypting, protectors in place) or ResumeEncryption (encryption paused). The operating system volume needs a recovery password and any TPM-type protector; a data volume needs a recovery password.
+        Returns one of: Skip (not a fixed volume), Refuse (locked, decrypting or unknown), Encrypt, PendingRestart (protectors in place, waiting for the hardware-test restart), HardwareTestFailed (protectors in place, the hardware test failed), Compliant, FixProtectors (encrypted, protectors missing), Activate (clear key, no protectors), Suspended (protection suspended, protectors present), InProgress (encrypting, protectors in place) or ResumeEncryption (encryption paused). The operating system volume needs a recovery password and any TPM-type protector; a data volume needs a recovery password. An unencrypted operating system volume with its protectors but no hardware test pending is encrypted again: Enable-BitLocker never finished.
         .PARAMETER Volume
         Specifies the volume's snapshot from Get-OZOBitLockerVolume.
     #>
@@ -623,8 +889,17 @@ Function Get-OZOVolumeAction {
     # Switch on the volume status
     Switch ($Volume.VolumeStatus) {
         "FullyDecrypted" {
-            # Determine if the operating system volume already has its protectors; it's waiting for the hardware-test restart
+            # Determine if the operating system volume already has its protectors
             If ($IsOS -eq $true -and $HasProtectors -eq $true) {
+                # Determine if the hardware test failed
+                If ($Volume.HardwareTest -eq "Failed") {
+                    return "HardwareTestFailed"
+                }
+                # Determine if no hardware test is pending; encryption was never started, so start it
+                If ($Volume.HardwareTest -eq "None") {
+                    return "Encrypt"
+                }
+                # Hardware test pending (or its status unknown); waiting for the restart
                 return "PendingRestart"
             }
             return "Encrypt"
@@ -660,11 +935,84 @@ Function Get-OZOVolumeAction {
     return "Refuse"
 }
 
+# Get-OZOShouldProcessText function
+Function Get-OZOShouldProcessText {
+    <#
+        .SYNOPSIS
+        Returns the texts ShouldProcess shows for one change: Description (for -WhatIf and -Verbose) and Warning (for the -Confirm prompt), worded as PowerShell words them.
+        .PARAMETER Target
+        Specifies what the change applies to.
+        .PARAMETER Action
+        Specifies the change.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $Target,
+        [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $Action
+    )
+    [String] $Description = 'Performing the operation "' + $Action + '" on target "' + $Target + '".'
+    # Return the texts
+    return [PSCustomObject]@{ Description = $Description; Warning = ("Are you sure you want to perform this action?" + [Environment]::NewLine + $Description) }
+}
+
+# Get-OZOSkipResult function
+Function Get-OZOSkipResult {
+    <#
+        .SYNOPSIS
+        Returns Skipped when ShouldProcess said no because of -WhatIf, and Declined when the operator answered No at a -Confirm prompt.
+        .DESCRIPTION
+        Under -WhatIf the later steps still run, so that they report what they would do; after a Declined step they stop.
+        .PARAMETER Reason
+        Specifies the reason ShouldProcess gave.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([String])]
+    Param (
+        [Parameter(Mandatory = $true)][System.Management.Automation.ShouldProcessReason] $Reason
+    )
+    # Determine if the reason is -WhatIf
+    If (($Reason -band [System.Management.Automation.ShouldProcessReason]::WhatIf) -ne 0) {
+        return "Skipped"
+    }
+    return "Declined"
+}
+
+# Get-OZOStopResult function
+Function Get-OZOStopResult {
+    <#
+        .SYNOPSIS
+        Returns what a volume's action returns when one of its steps failed or was declined: Failed, or Done after logging a warning that the operator declined a step.
+        .PARAMETER Result
+        Specifies the step's result: Failed or Declined.
+        .PARAMETER MountPoint
+        Specifies the volume's drive letter.
+    #>
+    # Parameters
+    [CmdletBinding()]
+    [OutputType([String])]
+    Param (
+        [Parameter(Mandatory = $true)][ValidateSet("Failed", "Declined")][String] $Result,
+        [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
+    )
+    # Determine if the step failed
+    If ($Result -eq "Failed") {
+        return "Failed"
+    }
+    # The operator declined the step; the later steps would rely on it, so they don't run
+    Write-OZOProvider -Message ("Stopped changing " + $MountPoint + ", because a step was declined.") -Level "Warning"
+    return "Done"
+}
+
 # Add-OZORecoveryPassword function
 Function Add-OZORecoveryPassword {
     <#
         .SYNOPSIS
-        Adds a recovery password protector to a volume. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Adds a recovery password protector to a volume. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
+        .DESCRIPTION
+        Windows generates the recovery password; it never enters PowerShell.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
     #>
@@ -674,13 +1022,13 @@ Function Add-OZORecoveryPassword {
     Param (
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
     )
+    $Text = Get-OZOShouldProcessText -Target $MountPoint -Action "Add a recovery password protector"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess($MountPoint, "Add a recovery password protector") -eq $false) {
-        return "Skipped"
-    }
-    # Try to add the protector; the BitLocker module writes the new recovery password as a warning, so warnings and output are discarded
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
+    # Try to add the protector; with NumericalPassword null, Windows generates the password and returns only the protector's ID
     Try {
-        $null = Add-BitLockerKeyProtector -MountPoint $MountPoint -RecoveryPasswordProtector -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "ProtectKeyWithNumericalPassword" -Arguments @{ FriendlyName = $null; NumericalPassword = $null }
         # Success
         Write-OZOProvider -Message ("Added a recovery password protector to " + $MountPoint + ".") -Level "Information"
         return "Done"
@@ -695,7 +1043,7 @@ Function Add-OZORecoveryPassword {
 Function Backup-OZORecoveryPassword {
     <#
         .SYNOPSIS
-        Backs up every recovery password protector of a volume to Active Directory. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed; Failed when any backup fails or there is no recovery password.
+        Backs up every recovery password protector of a volume to Active Directory. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed; Failed when any backup fails or there is no recovery password.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
         .PARAMETER Simulated
@@ -708,8 +1056,15 @@ Function Backup-OZORecoveryPassword {
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint,
         [Parameter(Mandatory = $false)][Switch] $Simulated
     )
-    # Read the volume again, so recovery passwords added by this run are included
-    [String[]] $Ids = @(Get-OZOBitLockerVolume -MountPoint $MountPoint | ForEach-Object { $_.Protectors } | Where-Object { $_.Type -eq "RecoveryPassword" } | ForEach-Object { $_.Id })
+    # Try to read the protectors again, so recovery passwords added by this run are included
+    Try {
+        [String[]] $Ids = @(Get-OZOKeyProtector -Volume (Get-OZOEncryptableVolume -MountPoint $MountPoint) | Where-Object { $_.Type -eq "RecoveryPassword" } | ForEach-Object { $_.Id })
+        # Success
+    } Catch {
+        # Failure; log an error
+        Write-OZOProvider -Message ("Unable to read the key protectors of " + $MountPoint + " to back them up to Active Directory. " + $_.Exception.Message) -Level "Error"
+        return "Failed"
+    }
     # Determine if there is no recovery password to back up
     If ($Ids.Count -eq 0) {
         # Determine if an earlier step was only simulated
@@ -722,14 +1077,17 @@ Function Backup-OZORecoveryPassword {
     }
     # Control variables
     [Boolean] $Failed = $false
+    [Boolean] $Declined = $false
     [Boolean] $Done = $false
     # Iterate over the recovery passwords; every one must be backed up
     ForEach ($Id in $Ids) {
+        $Text = Get-OZOShouldProcessText -Target ($MountPoint + " " + $Id) -Action "Back up the recovery password protector to Active Directory"
+        [System.Management.Automation.ShouldProcessReason] $Reason = "None"
         # Determine if the operator agrees (honours -WhatIf and -Confirm)
-        If ($PSCmdlet.ShouldProcess(($MountPoint + " " + $Id), "Back up the recovery password protector to Active Directory")) {
+        If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason)) {
             # Try to back up the protector
             Try {
-                $null = Backup-BitLockerKeyProtector -MountPoint $MountPoint -KeyProtectorId $Id -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+                $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "BackupRecoveryInformationToActiveDirectory" -Arguments @{ VolumeKeyProtectorID = $Id }
                 # Success
                 Write-OZOProvider -Message ("Recovery password protector " + $Id + " for " + $MountPoint + " backed up to AD.") -Level "Information"
                 $Done = $true
@@ -738,11 +1096,18 @@ Function Backup-OZORecoveryPassword {
                 Write-OZOProvider -Message ("Error backing up recovery password protector " + $Id + " for " + $MountPoint + " to AD. " + $_.Exception.Message) -Level "Error"
                 $Failed = $true
             }
+        } ElseIf ((Get-OZOSkipResult -Reason $Reason) -eq "Declined") {
+            # The operator declined this backup
+            $Declined = $true
         }
     }
     # Determine if any backup failed
     If ($Failed -eq $true) {
         return "Failed"
+    }
+    # Determine if any backup was declined
+    If ($Declined -eq $true) {
+        return "Declined"
     }
     # Determine if any backup happened
     If ($Done -eq $true) {
@@ -755,7 +1120,7 @@ Function Backup-OZORecoveryPassword {
 Function Add-OZOTpmProtector {
     <#
         .SYNOPSIS
-        Adds a TPM protector to a volume. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Adds a TPM protector to a volume. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
     #>
@@ -765,13 +1130,13 @@ Function Add-OZOTpmProtector {
     Param (
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
     )
+    $Text = Get-OZOShouldProcessText -Target $MountPoint -Action "Add a TPM protector"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess($MountPoint, "Add a TPM protector") -eq $false) {
-        return "Skipped"
-    }
-    # Try to add the protector
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
+    # Try to add the protector, with the default platform validation profile
     Try {
-        $null = Add-BitLockerKeyProtector -MountPoint $MountPoint -TpmProtector -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "ProtectKeyWithTPM" -Arguments @{ FriendlyName = $null; PlatformValidationProfile = $null }
         # Success
         Write-OZOProvider -Message ("Added a TPM protector to " + $MountPoint + ".") -Level "Information"
         return "Done"
@@ -786,9 +1151,9 @@ Function Add-OZOTpmProtector {
 Function Remove-OZOKeyProtector {
     <#
         .SYNOPSIS
-        Removes one key protector from a volume, never the last one. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Removes one key protector from a volume, never the last one. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
         .DESCRIPTION
-        Removing the last protector of an encrypted volume would leave its key in the clear, so the function refuses when the protector is the volume's only one.
+        Removing the last protector of an encrypted volume would leave its key in the clear, so the function refuses when the protector is the volume's only one. It asks ShouldProcess first, so under -WhatIf it only reports, even when an earlier step that would have added a protector was skipped.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
         .PARAMETER KeyProtectorId
@@ -801,19 +1166,19 @@ Function Remove-OZOKeyProtector {
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint,
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $KeyProtectorId
     )
-    # Determine if the protector is the volume's only one
-    If (@(Get-OZOBitLockerVolume -MountPoint $MountPoint | ForEach-Object { $_.Protectors } | Where-Object { $_.Id -ne $KeyProtectorId }).Count -eq 0) {
-        # Only protector; refuse
-        Write-OZOProvider -Message ("Not removing key protector " + $KeyProtectorId + " from " + $MountPoint + ", because it is the volume's only protector.") -Level "Error"
-        return "Failed"
-    }
+    $Text = Get-OZOShouldProcessText -Target ($MountPoint + " " + $KeyProtectorId) -Action "Remove the key protector"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess(($MountPoint + " " + $KeyProtectorId), "Remove the key protector") -eq $false) {
-        return "Skipped"
-    }
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
     # Try to remove the protector
     Try {
-        $null = Remove-BitLockerKeyProtector -MountPoint $MountPoint -KeyProtectorId $KeyProtectorId -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+        # Determine if the protector is the volume's only one
+        If (@(Get-OZOKeyProtector -Volume (Get-OZOEncryptableVolume -MountPoint $MountPoint) | Where-Object { $_.Id -ne $KeyProtectorId }).Count -eq 0) {
+            # Only protector; refuse
+            Write-OZOProvider -Message ("Not removing key protector " + $KeyProtectorId + " from " + $MountPoint + ", because it is the volume's only protector.") -Level "Error"
+            return "Failed"
+        }
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "DeleteKeyProtector" -Arguments @{ VolumeKeyProtectorID = $KeyProtectorId }
         # Success
         Write-OZOProvider -Message ("Removed key protector " + $KeyProtectorId + " from " + $MountPoint + ".") -Level "Information"
         return "Done"
@@ -828,7 +1193,9 @@ Function Remove-OZOKeyProtector {
 Function Enable-OZOBitLocker {
     <#
         .SYNOPSIS
-        Enables BitLocker on the operating system volume with a TPM protector; encryption starts after the hardware-test restart. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Enables BitLocker on the operating system volume with a TPM protector; encryption starts after the hardware-test restart. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
+        .DESCRIPTION
+        Adds a TPM protector when the volume has no TPM-type protector, then calls EncryptAfterHardwareTest, as Enable-BitLocker -TpmProtector does, without passing any recovery password through PowerShell.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
     #>
@@ -838,13 +1205,19 @@ Function Enable-OZOBitLocker {
     Param (
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
     )
+    $Text = Get-OZOShouldProcessText -Target $MountPoint -Action "Enable BitLocker with a TPM protector"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess($MountPoint, "Enable BitLocker with a TPM protector") -eq $false) {
-        return "Skipped"
-    }
-    # Try to enable BitLocker; the BitLocker module writes the volume's recovery password as a warning, so warnings and output are discarded
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
+    # Try to enable BitLocker
     Try {
-        $null = Enable-BitLocker -MountPoint $MountPoint -TpmProtector -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+        # Determine if the volume has no TPM-type protector
+        If (@(Get-OZOKeyProtector -Volume (Get-OZOEncryptableVolume -MountPoint $MountPoint) | Where-Object { @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey") -contains $_.Type }).Count -eq 0) {
+            # No TPM-type protector; add a TPM protector
+            $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "ProtectKeyWithTPM" -Arguments @{ FriendlyName = $null; PlatformValidationProfile = $null }
+        }
+        # Start encryption after the hardware test, with the default encryption method
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "EncryptAfterHardwareTest" -Arguments @{ EncryptionMethod = [UInt32]0; EncryptionFlags = [UInt32]0 }
         # Success
         Write-OZOProvider -Message ("Enabled BitLocker on " + $MountPoint + "; encryption starts after a restart, once the hardware test passes.") -Level "Information"
         return "Done"
@@ -859,7 +1232,7 @@ Function Enable-OZOBitLocker {
 Function Start-OZOConversion {
     <#
         .SYNOPSIS
-        Starts encrypting a fully decrypted data volume (Encrypt), or resumes paused encryption (ResumeConversion), through Win32_EncryptableVolume. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Starts encrypting a fully decrypted data volume (Encrypt), or resumes paused encryption (ResumeConversion), through Win32_EncryptableVolume. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
         .DESCRIPTION
         Neither method adds a protector, so a recovery password that was backed up first stays the volume's only recovery password.
         .PARAMETER MountPoint
@@ -876,18 +1249,13 @@ Function Start-OZOConversion {
     )
     # Set the description of the change
     [String] $Description = @{ "Encrypt" = "Start encrypting"; "ResumeConversion" = "Resume encrypting" }[$Method]
+    $Text = Get-OZOShouldProcessText -Target $MountPoint -Action $Description
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess($MountPoint, $Description) -eq $false) {
-        return "Skipped"
-    }
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
     # Try to call the method
     Try {
-        $Volume = Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume" -Filter ("DriveLetter = '" + $MountPoint + "'") -ErrorAction Stop
-        $Result = Invoke-CimMethod -InputObject $Volume -MethodName $Method -WhatIf:$false -Confirm:$false -ErrorAction Stop
-        # Determine if the method reported an error
-        If ([UInt32]$Result.ReturnValue -ne 0) {
-            throw ("Win32_EncryptableVolume." + $Method + " returned 0x" + ([UInt32]$Result.ReturnValue).ToString("X8") + ".")
-        }
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName $Method
         # Success
         Write-OZOProvider -Message ($Description + " " + $MountPoint + ".") -Level "Information"
         return "Done"
@@ -902,7 +1270,7 @@ Function Start-OZOConversion {
 Function Resume-OZOBitLocker {
     <#
         .SYNOPSIS
-        Turns on protection for a volume that is encrypted with a clear key. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Turns on protection for a volume that is encrypted with a clear key. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
     #>
@@ -912,13 +1280,13 @@ Function Resume-OZOBitLocker {
     Param (
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
     )
+    $Text = Get-OZOShouldProcessText -Target $MountPoint -Action "Turn on BitLocker protection"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess($MountPoint, "Turn on BitLocker protection") -eq $false) {
-        return "Skipped"
-    }
-    # Try to turn protection on
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
+    # Try to turn protection on, as Resume-BitLocker does
     Try {
-        $null = Resume-BitLocker -MountPoint $MountPoint -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "EnableKeyProtectors"
         # Success
         Write-OZOProvider -Message ("Turned on BitLocker protection for " + $MountPoint + ".") -Level "Information"
         return "Done"
@@ -933,7 +1301,9 @@ Function Resume-OZOBitLocker {
 Function Enable-OZOAutoUnlock {
     <#
         .SYNOPSIS
-        Turns on automatic unlocking for a data volume. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Turns on automatic unlocking for a data volume. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
+        .DESCRIPTION
+        As Enable-BitLockerAutoUnlock does: adds an external key protector and turns on automatic unlocking with it, removing that protector again when automatic unlocking can't be turned on.
         .PARAMETER MountPoint
         Specifies the volume's drive letter.
     #>
@@ -943,19 +1313,33 @@ Function Enable-OZOAutoUnlock {
     Param (
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][String] $MountPoint
     )
+    $Text = Get-OZOShouldProcessText -Target $MountPoint -Action "Turn on automatic unlocking"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess($MountPoint, "Turn on automatic unlocking") -eq $false) {
-        return "Skipped"
-    }
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
+    # Control variable; the external key protector this function adds
+    [String] $KeyId = ""
     # Try to turn on automatic unlocking
     Try {
-        $null = Enable-BitLockerAutoUnlock -MountPoint $MountPoint -WhatIf:$false -Confirm:$false -WarningAction SilentlyContinue -Verbose:$false -Debug:$false -ErrorAction Stop
+        $KeyId = [String](Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "ProtectKeyWithExternalKey").VolumeKeyProtectorID
+        $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "EnableAutoUnlock" -Arguments @{ VolumeKeyProtectorID = $KeyId }
         # Success
         Write-OZOProvider -Message ("Set auto-unlock for " + $MountPoint + ".") -Level "Information"
         return "Done"
     } Catch {
         # Failure
         Write-OZOProvider -Message ("Error setting auto-unlock on " + $MountPoint + ". " + $_.Exception.Message) -Level "Error"
+        # Determine if this function added an external key protector
+        If ([String]::IsNullOrEmpty($KeyId) -eq $false) {
+            # Protector added; try to remove it again (the volume keeps its recovery password)
+            Try {
+                $null = Invoke-OZOVolumeMethod -MountPoint $MountPoint -MethodName "DeleteKeyProtector" -Arguments @{ VolumeKeyProtectorID = $KeyId }
+                # Success
+            } Catch {
+                # Failure; warn, the unused protector does no harm
+                Write-OZOProvider -Message ("Unable to remove the unused external key protector " + $KeyId + " from " + $MountPoint + ". " + $_.Exception.Message) -Level "Warning"
+            }
+        }
         return "Failed"
     }
 }
@@ -964,7 +1348,7 @@ Function Enable-OZOAutoUnlock {
 Function Repair-OZOVolumeProtector {
     <#
         .SYNOPSIS
-        Adds the protectors a volume is missing, in place, without removing any. Returns Done, Skipped (a step was skipped by -WhatIf or not confirmed) or Failed.
+        Adds the protectors a volume is missing, in place, without removing any. Returns Done, Skipped (a step was skipped by -WhatIf), Declined (a step was declined; the later steps didn't run) or Failed.
         .DESCRIPTION
         In this order: adds a recovery password when there is none; backs up every recovery password to Active Directory, stopping on any failure; then, for the operating system volume, adds a TPM protector when there is no TPM-type protector, or, for a data volume with AutoUnlock, turns on automatic unlocking when it is off.
         .PARAMETER Volume
@@ -981,32 +1365,32 @@ Function Repair-OZOVolumeProtector {
     )
     # Read the protector types
     [String[]] $Types = @($Volume.Protectors | Where-Object { $null -ne $_ } | ForEach-Object { [String]$_.Type })
-    # Control variable; true once a step was skipped
+    # Control variable; true once a step was skipped by -WhatIf
     [Boolean] $Simulated = $false
     # Determine if the volume has no recovery password
     If (($Types -contains "RecoveryPassword") -eq $false) {
         # No recovery password; add one
         [String] $Result = Add-OZORecoveryPassword -MountPoint $Volume.MountPoint
-        # Determine if adding it failed
-        If ($Result -eq "Failed") {
-            return "Failed"
+        # Determine if adding it failed or was declined
+        If (@("Failed", "Declined") -contains $Result) {
+            return $Result
         }
         $Simulated = ($Result -eq "Skipped")
     }
     # Back up every recovery password; nothing else changes unless they are all in Active Directory
     $Result = Backup-OZORecoveryPassword -MountPoint $Volume.MountPoint -Simulated:$Simulated
-    # Determine if a backup failed
-    If ($Result -eq "Failed") {
-        return "Failed"
+    # Determine if a backup failed or was declined
+    If (@("Failed", "Declined") -contains $Result) {
+        return $Result
     }
     $Simulated = ($Simulated -eq $true -or $Result -eq "Skipped")
     # Determine if this is the operating system volume without any TPM-type protector
     If ($Volume.VolumeType -eq "OperatingSystem" -and @($Types | Where-Object { @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey") -contains $_ }).Count -eq 0) {
         # No TPM-type protector; add a TPM protector
         $Result = Add-OZOTpmProtector -MountPoint $Volume.MountPoint
-        # Determine if adding it failed
-        If ($Result -eq "Failed") {
-            return "Failed"
+        # Determine if adding it failed or was declined
+        If (@("Failed", "Declined") -contains $Result) {
+            return $Result
         }
         $Simulated = ($Simulated -eq $true -or $Result -eq "Skipped")
     }
@@ -1014,9 +1398,9 @@ Function Repair-OZOVolumeProtector {
     If ($AutoUnlock -eq $true -and $Volume.VolumeType -eq "Data" -and $Volume.AutoUnlockEnabled -ne $true) {
         # Automatic unlocking is off; turn it on
         $Result = Enable-OZOAutoUnlock -MountPoint $Volume.MountPoint
-        # Determine if turning it on failed
-        If ($Result -eq "Failed") {
-            return "Failed"
+        # Determine if turning it on failed or was declined
+        If (@("Failed", "Declined") -contains $Result) {
+            return $Result
         }
         $Simulated = ($Simulated -eq $true -or $Result -eq "Skipped")
     }
@@ -1033,7 +1417,7 @@ Function Invoke-OZOVolumeAction {
         .SYNOPSIS
         Carries out the action Get-OZOVolumeAction chose for one volume. Returns Done, RestartNeeded or Failed.
         .DESCRIPTION
-        Never decrypts a volume, never suspends BitLocker and never removes a protector from an encrypted volume. On an operating system volume that isn't encrypted yet, a TPM-type protector left from an earlier attempt is replaced by a TPM protector when BitLocker is enabled, after the recovery password is backed up.
+        Never decrypts a volume, never suspends BitLocker and never removes a protector from an encrypted volume. On an operating system volume that isn't encrypted yet and has no recovery password, a TPM-type protector left from an earlier attempt is replaced by a TPM protector when BitLocker is enabled, after the recovery password is backed up. When the operator declines a step at a -Confirm prompt, the volume's later steps don't run.
         .PARAMETER Volume
         Specifies the volume's snapshot.
         .PARAMETER Action
@@ -1044,11 +1428,12 @@ Function Invoke-OZOVolumeAction {
     [OutputType([String])]
     Param (
         [Parameter(Mandatory = $true)][PSCustomObject] $Volume,
-        [Parameter(Mandatory = $true)][ValidateSet("Skip", "Refuse", "Encrypt", "PendingRestart", "Compliant", "FixProtectors", "Activate", "Suspended", "InProgress", "ResumeEncryption")][String] $Action
+        [Parameter(Mandatory = $true)][ValidateSet("Skip", "Refuse", "Encrypt", "PendingRestart", "HardwareTestFailed", "Compliant", "FixProtectors", "Activate", "Suspended", "InProgress", "ResumeEncryption")][String] $Action
     )
     # Local variables
     [String] $MountPoint = $Volume.MountPoint
     [Boolean] $IsOS = ($Volume.VolumeType -eq "OperatingSystem")
+    [String[]] $Stop = @("Failed", "Declined")
     # Switch on the action
     Switch ($Action) {
         "Skip" {
@@ -1084,25 +1469,33 @@ Function Invoke-OZOVolumeAction {
             If ((Backup-OZORecoveryPassword -MountPoint $MountPoint) -eq "Failed") { return "Failed" }
             return "RestartNeeded"
         }
+        "HardwareTestFailed" {
+            # The hardware test failed, so encryption never started; another restart won't help, so report it
+            Write-OZOProvider -Message ($MountPoint + " failed the BitLocker hardware test (" + $Volume.HardwareTestError + "), so encryption didn't start, and the script won't restart the computer for it. Fix the cause (often the TPM or the firmware settings), then remove the volume's TPM protector and run this script again.") -Level "Error"
+            $null = Backup-OZORecoveryPassword -MountPoint $MountPoint
+            return "Failed"
+        }
         "FixProtectors" {
             # Encrypted, protectors missing; add them in place
             Write-OZOProvider -Message ($MountPoint + " is encrypted but is missing required protectors; adding them without decrypting.") -Level "Warning"
-            If ((Repair-OZOVolumeProtector -Volume $Volume -AutoUnlock) -eq "Failed") { return "Failed" }
+            [String] $Result = Repair-OZOVolumeProtector -Volume $Volume -AutoUnlock
+            If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             return "Done"
         }
         "Activate" {
             # Clear key and no protectors (device encryption waiting for activation); add the protectors, then turn protection on
             Write-OZOProvider -Message ($MountPoint + " is encrypted with a clear key and no protectors; activating BitLocker protection.") -Level "Warning"
             [String] $Result = Repair-OZOVolumeProtector -Volume $Volume
-            # Determine if adding the protectors failed
-            If ($Result -eq "Failed") { return "Failed" }
+            If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             # Determine if every protector was added (not -WhatIf)
             If ($Result -eq "Done") {
                 # Protectors added; turn protection on
-                If ((Resume-OZOBitLocker -MountPoint $MountPoint) -eq "Failed") { return "Failed" }
+                $Result = Resume-OZOBitLocker -MountPoint $MountPoint
+                If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
                 # Determine if this is a data volume; turn on automatic unlocking
                 If ($IsOS -eq $false -and $Volume.AutoUnlockEnabled -ne $true) {
-                    If ((Enable-OZOAutoUnlock -MountPoint $MountPoint) -eq "Failed") { return "Failed" }
+                    $Result = Enable-OZOAutoUnlock -MountPoint $MountPoint
+                    If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
                 }
             }
             return "Done"
@@ -1111,39 +1504,47 @@ Function Invoke-OZOVolumeAction {
             # Encryption paused; add any missing protectors, then resume it
             Write-OZOProvider -Message ($MountPoint + " has paused encryption; resuming it.") -Level "Warning"
             [String] $Result = Repair-OZOVolumeProtector -Volume $Volume
-            If ($Result -eq "Failed") { return "Failed" }
-            If ((Start-OZOConversion -MountPoint $MountPoint -Method "ResumeConversion") -eq "Failed") { return "Failed" }
+            If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
+            $Result = Start-OZOConversion -MountPoint $MountPoint -Method "ResumeConversion"
+            If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             return "Done"
         }
         "Encrypt" {
             # Not encrypted; make sure a recovery password exists and is in Active Directory before anything else
             Write-OZOProvider -Message ($MountPoint + " is not encrypted; encrypting.") -Level "Warning"
             [String[]] $Types = @($Volume.Protectors | Where-Object { $null -ne $_ } | ForEach-Object { [String]$_.Type })
+            [Boolean] $HadRecoveryPassword = ($Types -contains "RecoveryPassword")
             [Boolean] $Simulated = $false
             # Determine if there is no recovery password
-            If (($Types -contains "RecoveryPassword") -eq $false) {
+            If ($HadRecoveryPassword -eq $false) {
                 [String] $Result = Add-OZORecoveryPassword -MountPoint $MountPoint
-                If ($Result -eq "Failed") { return "Failed" }
+                If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
                 $Simulated = ($Result -eq "Skipped")
             }
             $Result = Backup-OZORecoveryPassword -MountPoint $MountPoint -Simulated:$Simulated
-            If ($Result -eq "Failed") { return "Failed" }
+            If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             # Determine if this is the operating system volume
             If ($IsOS -eq $true) {
-                # Operating system volume; remove any TPM-type protector left from an earlier attempt, which Enable-BitLocker -TpmProtector replaces (the volume isn't encrypted, so no unlock path is lost)
-                ForEach ($Protector in @($Volume.Protectors | Where-Object { $null -ne $_ -and @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey") -contains $_.Type })) {
-                    If ((Remove-OZOKeyProtector -MountPoint $MountPoint -KeyProtectorId $Protector.Id) -eq "Failed") { return "Failed" }
+                # Determine if the volume had no recovery password; a TPM-type protector it has is left from an earlier attempt
+                If ($HadRecoveryPassword -eq $false) {
+                    # Remove each such protector, which the TPM protector replaces (the volume isn't encrypted, so no unlock path is lost)
+                    ForEach ($Protector in @($Volume.Protectors | Where-Object { $null -ne $_ -and @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey") -contains $_.Type })) {
+                        $Result = Remove-OZOKeyProtector -MountPoint $MountPoint -KeyProtectorId $Protector.Id
+                        If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
+                    }
                 }
-                # Enable BitLocker with a TPM protector; encryption starts after the hardware-test restart
+                # Enable BitLocker with a TPM protector, keeping a TPM-type protector the volume already has with its recovery password; encryption starts after the hardware-test restart
                 $Result = Enable-OZOBitLocker -MountPoint $MountPoint
-                If ($Result -eq "Failed") { return "Failed" }
+                If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
                 return "RestartNeeded"
             }
             # Data volume; start encrypting without adding another recovery password, then turn on automatic unlocking
-            If ((Start-OZOConversion -MountPoint $MountPoint -Method "Encrypt") -eq "Failed") { return "Failed" }
+            $Result = Start-OZOConversion -MountPoint $MountPoint -Method "Encrypt"
+            If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             # Determine if automatic unlocking is off
             If ($Volume.AutoUnlockEnabled -ne $true) {
-                If ((Enable-OZOAutoUnlock -MountPoint $MountPoint) -eq "Failed") { return "Failed" }
+                $Result = Enable-OZOAutoUnlock -MountPoint $MountPoint
+                If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             }
             return "Done"
         }
@@ -1154,22 +1555,22 @@ Function Invoke-OZOVolumeAction {
 Function Restart-OZOComputer {
     <#
         .SYNOPSIS
-        Restarts the computer 30 seconds after a warning. Returns Done, Skipped (-WhatIf, or not confirmed) or Failed.
+        Restarts the computer 30 seconds after a warning. Returns Done, Skipped (-WhatIf), Declined (not confirmed) or Failed.
     #>
     # Parameters
     [CmdletBinding(SupportsShouldProcess = $true)]
     [OutputType([String])]
     Param ()
+    $Text = Get-OZOShouldProcessText -Target "this computer" -Action "Restart in 30 seconds"
+    [System.Management.Automation.ShouldProcessReason] $Reason = "None"
     # Determine if the operator agrees (honours -WhatIf and -Confirm)
-    If ($PSCmdlet.ShouldProcess("this computer", "Restart in 30 seconds") -eq $false) {
-        return "Skipped"
-    }
+    If ($PSCmdlet.ShouldProcess($Text.Description, $Text.Warning, "Confirm", [ref]$Reason) -eq $false) { return (Get-OZOSkipResult -Reason $Reason) }
     # Warn, wait 30 seconds, then restart
     Write-OZOProvider -Message "Computer will restart in 30 seconds." -Level "Warning"
     Start-Sleep -Seconds 30
     # Try to restart
     Try {
-        Restart-Computer -Force -Confirm:$false -ErrorAction Stop
+        Restart-Computer -Force -WhatIf:$false -Confirm:$false -ErrorAction Stop
         # Success
         return "Done"
     } Catch {
@@ -1274,7 +1675,7 @@ Function Invoke-OZOEnableBitLocker {
             "Failed" { return 1 }
         }
     }
-    # Restart needed and not done; report it
+    # Restart needed and not done (not asked for, or declined at the prompt); report it
     Write-OZOProvider -Message "A restart is needed for the BitLocker hardware test; encryption starts after it. Exiting with 3010." -Level "Warning"
     return 3010
 }

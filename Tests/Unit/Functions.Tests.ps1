@@ -62,8 +62,18 @@ Describe "Get-OZOVolumeAction: the state table (SF7, MF1, MF2, D4)" {
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("RecoveryPassword", "ExternalKey"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Suspended" }
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Activate" }
         @{ Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Removable"; Expected = "Skip" }
+        # F3: locked with protection On, so only the lock test can refuse it
+        @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("RecoveryPassword"); Lock = "Locked"; Drive = "Fixed"; Expected = "Refuse" }
+        # N2: the hardware test status decides between waiting for the restart, failing and starting the test again
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Failed"; Expected = "HardwareTestFailed" }
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("TpmPin", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "None"; Expected = "Encrypt" }
+        @{ Type = "OperatingSystem"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Unknown"; Expected = "PendingRestart" }
+        @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Test = "Failed"; Expected = "Compliant" }
     ) {
-        $Volume = [PSCustomObject]@{ MountPoint = "C:"; VolumeType = $Type; VolumeStatus = $Status; ProtectionStatus = $Protection; LockStatus = $Lock; EncryptionPercentage = 0; AutoUnlockEnabled = $false; DriveType = $Drive; Protectors = @($Protectors | ForEach-Object { [PSCustomObject]@{ Type = $_; Id = "{X}" } }) }
+        # The hardware test status is Pending unless the row names one
+        $HardwareTest = "Pending"
+        If ($null -ne (Get-Variable -Name Test -Scope Local -ErrorAction SilentlyContinue)) { $HardwareTest = $Test }
+        $Volume = [PSCustomObject]@{ MountPoint = "C:"; VolumeType = $Type; VolumeStatus = $Status; ProtectionStatus = $Protection; LockStatus = $Lock; EncryptionPercentage = 0; AutoUnlockEnabled = $false; DriveType = $Drive; HardwareTest = $HardwareTest; HardwareTestError = "0x00000000"; Protectors = @($Protectors | ForEach-Object { [PSCustomObject]@{ Type = $_; Id = "{X}" } }) }
         Get-OZOVolumeAction -Volume $Volume | Should -BeExactly $Expected
     }
 }
@@ -76,7 +86,48 @@ Describe "Get-OZOBitLockerVolume (MF4, MF7, SF4)" {
         $Snapshot[0].MountPoint | Should -Be "C:"
         $Snapshot[0].DriveType | Should -Be "Fixed"
         @($Snapshot[0].Protectors | ForEach-Object { $_.Type }) | Should -Be @("Tpm", "RecoveryPassword")
+        @($Snapshot[0].Protectors | ForEach-Object { $_.Id }) | Should -Be @("{TPM-C-1}", "{RECOVERYPASSWORD-C-2}")
         ($Snapshot | ConvertTo-Json -Depth 5) | Should -Not -Match $script:OZORecoveryPasswordPattern
+    }
+    It "reads through Win32_EncryptableVolume only: no recovery password ever enters PowerShell (N1)" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protectors @("RecoveryPassword", "RecoveryPassword", "ExternalKey") -AutoUnlock)))
+        @(Get-OZOBitLockerVolume).Count | Should -Be 2
+        @((Get-OZOFakeMachineState).SecretReads) | Should -BeNullOrEmpty
+        Get-OZOCallList | Should -BeNullOrEmpty -Because "reading changes nothing"
+    }
+    It "reports <Status>, protection <Protection>, lock <Lock> and hardware test <Test> as Windows' numbers mean them (N1, N2)" -ForEach @(
+        @{ Status = "FullyDecrypted"; Protection = "Off"; Lock = "Unlocked"; Test = "Pending"; Type = "OperatingSystem" }
+        @{ Status = "FullyDecrypted"; Protection = "Off"; Lock = "Unlocked"; Test = "Failed"; Type = "OperatingSystem" }
+        @{ Status = "FullyEncrypted"; Protection = "On"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = "EncryptionInProgress"; Protection = "Off"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = "DecryptionInProgress"; Protection = "Off"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = "EncryptionSuspended"; Protection = "Off"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = "DecryptionSuspended"; Protection = "Off"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = "FullyEncryptedWipeInProgress"; Protection = "On"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = "FullyEncryptedWipeSuspended"; Protection = "On"; Lock = "Unlocked"; Test = "None"; Type = "OperatingSystem" }
+        @{ Status = ""; Protection = "Unknown"; Lock = "Locked"; Test = "None"; Type = "Data" }
+    ) {
+        # The operating system volume is on the System32 drive (C: here), as Windows decides it; a data volume is D:
+        $Volumes = @((New-OZOVolume -MountPoint "C:" -Type $Type -Status $Status -Protection $Protection -Lock $Lock -HardwareTest $Test))
+        If ($Type -eq "Data") { $Volumes = @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type $Type -Status $Status -Protection $Protection -Lock $Lock -HardwareTest $Test)) }
+        $Volume = $Volumes[-1]
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume $Volumes)
+        $Snapshot = @(Get-OZOBitLockerVolume | Where-Object { $_.MountPoint -eq $Volume.MountPoint })[0]
+        $Snapshot.VolumeType | Should -BeExactly $Type
+        $Snapshot.VolumeStatus | Should -BeExactly $Status
+        $Snapshot.ProtectionStatus | Should -BeExactly $Protection
+        $Snapshot.LockStatus | Should -BeExactly $Lock
+        $Snapshot.HardwareTest | Should -BeExactly $Test
+    }
+    It "reports the operating system volume by the System32 drive, data volumes' auto-unlock, and an unreadable hardware test as Unknown (N1, N2)" {
+        $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protectors @("RecoveryPassword", "ExternalKey") -AutoUnlock), (New-OZOVolume -MountPoint "E:" -Type Data -Protectors @("RecoveryPassword")))
+        $Machine.Fail["Invoke-CimMethod-GetHardwareTestStatus"] = @("*")
+        Set-OZOFakeMachine -Machine $Machine
+        $Snapshots = @(Get-OZOBitLockerVolume)
+        @($Snapshots | ForEach-Object { $_.VolumeType }) | Should -Be @("OperatingSystem", "Data", "Data")
+        @($Snapshots | ForEach-Object { $_.AutoUnlockEnabled }) | Should -Be @($false, $true, $false)
+        $Snapshots[0].HardwareTest | Should -BeExactly "Unknown"
+        $Snapshots[0].EncryptionPercentage | Should -Be 100
     }
     It "keeps drive-letter volumes, skips volumes without one quietly, and a folder mount point with a warning (SF4)" {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "\\?\Volume{1234}\" -Type Data), (New-OZOVolume -MountPoint "C:\Mount\Data" -Type Data), (New-OZOVolume -MountPoint "D:\" -Type Data)))
@@ -89,7 +140,7 @@ Describe "Get-OZOBitLockerVolume (MF4, MF7, SF4)" {
         $Saved = $global:WhatIfPreference
         Try {
             $global:WhatIfPreference = $true
-            @(Get-BitLockerVolume).Count | Should -Be 0 -Because "positive control: the fake goes blind under a global -WhatIf, as the real module does"
+            @(Invoke-CimMethod -InputObject @(Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume")[0] -MethodName "GetLockStatus").Count | Should -Be 0 -Because "positive control: Invoke-CimMethod goes blind under a global -WhatIf, as the real one does"
             @(Get-OZOBitLockerVolume).Count | Should -Be 1
             $global:WhatIfPreference | Should -BeTrue
         } Finally {
@@ -231,20 +282,47 @@ Describe "The change wrappers (MF4, MF7, MF8)" {
         $Streams[-1] | Should -Be "Done"
         Get-OZOEventText | Should -Not -Match $script:OZORecoveryPasswordPattern
     }
+    It "<Name> never lets a recovery password into PowerShell (N1)" -ForEach @(
+        @{ Name = "Add-OZORecoveryPassword"; Volume = @{ Protectors = @("Tpm") }; Call = { Add-OZORecoveryPassword -MountPoint "C:" } }
+        @{ Name = "Backup-OZORecoveryPassword"; Volume = @{}; Call = { Backup-OZORecoveryPassword -MountPoint "C:" } }
+        @{ Name = "Add-OZOTpmProtector"; Volume = @{ Protectors = @("RecoveryPassword") }; Call = { Add-OZOTpmProtector -MountPoint "C:" } }
+        @{ Name = "Remove-OZOKeyProtector"; Volume = @{ Status = "FullyDecrypted"; Protection = "Off" }; Call = { Remove-OZOKeyProtector -MountPoint "C:" -KeyProtectorId "{TPM-C-1}" } }
+        @{ Name = "Enable-OZOBitLocker"; Volume = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("RecoveryPassword") }; Call = { Enable-OZOBitLocker -MountPoint "C:" } }
+        @{ Name = "Resume-OZOBitLocker"; Volume = @{ Protection = "Off" }; Call = { Resume-OZOBitLocker -MountPoint "C:" } }
+        @{ Name = "Enable-OZOAutoUnlock"; Volume = @{ MountPoint = "C:"; Type = "Data"; Protectors = @("RecoveryPassword") }; Call = { Enable-OZOAutoUnlock -MountPoint "C:" } }
+    ) {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume @Volume)))
+        & $Call | Should -Be "Done"
+        Get-OZOCallList | Should -Not -BeNullOrEmpty -Because "positive control: the change ran"
+        @((Get-OZOFakeMachineState).SecretReads) | Should -BeNullOrEmpty
+    }
+    It "Enable-OZOBitLocker adds a TPM protector only when the volume has no TPM-type protector, then starts encryption after the hardware test (N2)" -ForEach @(
+        @{ Protectors = @("RecoveryPassword"); Expected = @("Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EncryptAfterHardwareTest") }
+        @{ Protectors = @("TpmPin", "RecoveryPassword"); Expected = @("Invoke-CimMethod C: EncryptAfterHardwareTest") }
+    ) {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors $Protectors -HardwareTest None)))
+        Enable-OZOBitLocker -MountPoint "C:" | Should -Be "Done"
+        Get-OZOCallList | Should -Be $Expected
+        (Get-OZOFakeMachineState).Volumes[0].HardwareTest | Should -Be "Pending"
+    }
+    It "Get-OZOSkipResult tells -WhatIf (Skipped) from a No at a -Confirm prompt (Declined) (N3)" {
+        Get-OZOSkipResult -Reason ([System.Management.Automation.ShouldProcessReason]::WhatIf) | Should -BeExactly "Skipped"
+        Get-OZOSkipResult -Reason ([System.Management.Automation.ShouldProcessReason]::None) | Should -BeExactly "Declined"
+    }
     It "Add-OZORecoveryPassword returns Failed and logs the error when the BitLocker command fails (MF8)" {
         $Machine = New-OZOFakeMachine
-        $Machine.Fail["Add-BitLockerKeyProtector-RecoveryPasswordProtector"] = @("C:")
+        $Machine.Fail["Invoke-CimMethod-ProtectKeyWithNumericalPassword"] = @("C:")
         Set-OZOFakeMachine -Machine $Machine
         Add-OZORecoveryPassword -MountPoint "C:" | Should -Be "Failed"
-        Get-OZOEventText | Should -Match "1002 .*Error adding a recovery password protector to C:\. Fake: adding"
+        Get-OZOEventText | Should -Match "1002 .*Error adding a recovery password protector to C:\. Win32_EncryptableVolume\.ProtectKeyWithNumericalPassword returned 0x80310000"
     }
     It "Backup-OZORecoveryPassword backs up every recovery password, returns Failed when any fails, and still tries the rest (MF8, SF2)" {
         $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm", "RecoveryPassword", "RecoveryPassword")))
-        $Machine.Fail["Backup-BitLockerKeyProtector"] = @("{RECOVERYPASSWORD-C-2}")
+        $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("{RECOVERYPASSWORD-C-2}")
         Set-OZOFakeMachine -Machine $Machine
         Backup-OZORecoveryPassword -MountPoint "C:" | Should -Be "Failed"
-        Get-OZOCallList | Should -Be @("Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-2}", "Backup-BitLockerKeyProtector C: {RECOVERYPASSWORD-C-3}")
-        Get-OZOEventText | Should -Match "1002 .*Error backing up recovery password protector \{RECOVERYPASSWORD-C-2\} for C: to AD\. Fake: backing up"
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-3}")
+        Get-OZOEventText | Should -Match "1002 .*Error backing up recovery password protector \{RECOVERYPASSWORD-C-2\} for C: to AD\. Win32_EncryptableVolume\.BackupRecoveryInformationToActiveDirectory returned 0x80310000"
     }
     It "Backup-OZORecoveryPassword returns Failed when there is no recovery password, and Skipped when that's because -WhatIf skipped adding one (MF8)" {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm"))))
@@ -260,7 +338,7 @@ Describe "The change wrappers (MF4, MF7, MF8)" {
     }
     It "Remove-OZOKeyProtector reports a failed removal as Failed, not Removed (MF8)" {
         $Machine = New-OZOFakeMachine
-        $Machine.Fail["Remove-BitLockerKeyProtector"] = @("*")
+        $Machine.Fail["Invoke-CimMethod-DeleteKeyProtector"] = @("*")
         Set-OZOFakeMachine -Machine $Machine
         Remove-OZOKeyProtector -MountPoint "C:" -KeyProtectorId "{TPM-C-1}" | Should -Be "Failed"
         Get-OZOEventText | Should -Not -Match "Removed key protector"
@@ -289,20 +367,20 @@ Describe "Repair-OZOVolumeProtector: in place, in Linny's order (MF2, D4)" {
     It "adds a recovery password, backs it up, then adds TPM, when an encrypted OS volume has neither" {
         $Snapshot = ConvertTo-OZOSnapshot -Arguments @{ Protectors = @("Password") }
         Repair-OZOVolumeProtector -Volume $Snapshot | Should -Be "Done"
-        Get-OZOCallList | Should -Be @("Add-BitLockerKeyProtector C: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector C: {ADDED-1}", "Add-BitLockerKeyProtector C: TpmProtector")
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: ProtectKeyWithTPM")
     }
     It "keeps a TPM+PIN protector: adds nothing TPM-related" {
         $Snapshot = ConvertTo-OZOSnapshot -Arguments @{ Protectors = @("TpmPin") }
         Repair-OZOVolumeProtector -Volume $Snapshot | Should -Be "Done"
-        Get-OZOCallList | Should -Be @("Add-BitLockerKeyProtector C: RecoveryPasswordProtector", "Backup-BitLockerKeyProtector C: {ADDED-1}")
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}")
     }
     It "stops after a failed backup: no TPM protector is added" {
         $Snapshot = ConvertTo-OZOSnapshot -Arguments @{ Protectors = @("RecoveryPassword") }
         $Machine = Get-OZOFakeMachineState
-        $Machine.Fail["Backup-BitLockerKeyProtector"] = @("*")
+        $Machine.Fail["Invoke-CimMethod-BackupRecoveryInformationToActiveDirectory"] = @("*")
         Set-OZOFakeMachine -Machine $Machine
         Repair-OZOVolumeProtector -Volume $Snapshot | Should -Be "Failed"
-        Get-OZOCallList | Should -Not -Contain "Add-BitLockerKeyProtector C: TpmProtector"
+        Get-OZOCallList | Should -Not -Contain "Invoke-CimMethod C: ProtectKeyWithTPM"
     }
     It "under -WhatIf changes nothing and reports Skipped" {
         $Snapshot = ConvertTo-OZOSnapshot -Arguments @{ Protectors = @() ; Protection = "Off" }
@@ -310,6 +388,55 @@ Describe "Repair-OZOVolumeProtector: in place, in Linny's order (MF2, D4)" {
         Repair-OZOVolumeProtector -Volume $Snapshot | Should -Be "Skipped"
         $WhatIfPreference = $false
         Get-OZOCallList | Should -BeNullOrEmpty
+    }
+}
+
+Describe "Invoke-OZOVolumeAction: a step declined at a -Confirm prompt stops that volume's later steps (N3, D6)" {
+    It "<Name>" -ForEach @(
+        @{ Name = "Encrypt, OS: recovery password declined, so no backup, no TPM protector, no encryption"; Declined = "Add-OZORecoveryPassword"; Volume = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }; Action = "Encrypt" }
+        @{ Name = "Encrypt, data: recovery password declined, so no Encrypt and no auto-unlock"; Declined = "Add-OZORecoveryPassword"; Volume = @{ MountPoint = "D:"; Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }; Action = "Encrypt" }
+        @{ Name = "Encrypt, OS: backup declined, so the stray TPM protector stays and nothing is enabled"; Declined = "Backup-OZORecoveryPassword"; Volume = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm", "Password") }; Action = "Encrypt" }
+        @{ Name = "Encrypt, OS: removing the stray TPM protector declined, so nothing is enabled"; Declined = "Remove-OZOKeyProtector"; Volume = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("Tpm") }; Action = "Encrypt" }
+        @{ Name = "Encrypt, data: Encrypt declined, so no auto-unlock"; Declined = "Start-OZOConversion"; Volume = @{ MountPoint = "D:"; Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("RecoveryPassword") }; Action = "Encrypt" }
+        @{ Name = "ResumeEncryption: backup declined, so encryption isn't resumed"; Declined = "Backup-OZORecoveryPassword"; Volume = @{ Status = "EncryptionSuspended"; Protection = "Off" }; Action = "ResumeEncryption" }
+        @{ Name = "FixProtectors: recovery password declined, so no TPM protector"; Declined = "Add-OZORecoveryPassword"; Volume = @{ Protectors = @("Password") }; Action = "FixProtectors" }
+        @{ Name = "Activate, data: protection declined, so no auto-unlock"; Declined = "Resume-OZOBitLocker"; Volume = @{ MountPoint = "D:"; Type = "Data"; Protection = "Off"; Protectors = @() }; Action = "Activate" }
+    ) {
+        $Snapshot = ConvertTo-OZOSnapshot -Arguments $Volume
+        Mock $Declined { "Declined" }
+        Invoke-OZOVolumeAction -Volume $Snapshot -Action $Action | Should -Be "Done"
+        Should -Invoke $Declined -Times 1 -Exactly
+        $After = @(Get-OZOCallList)
+        # Nothing after the declined step ran; the steps before it may have
+        @($After | Where-Object { $_ -match "EncryptAfterHardwareTest|ProtectKeyWithTPM| Encrypt$|ResumeConversion|EnableAutoUnlock|ProtectKeyWithExternalKey" }) | Should -BeNullOrEmpty
+        If ($Declined -eq "Add-OZORecoveryPassword") { $After | Should -BeNullOrEmpty }
+        If ($Declined -eq "Backup-OZORecoveryPassword") { @($After | Where-Object { $_ -like "*DeleteKeyProtector*" }) | Should -BeNullOrEmpty }
+        Get-OZOEventText | Should -Match ("1001 .*Stopped changing " + $Snapshot.MountPoint + ", because a step was declined")
+    }
+}
+
+Describe "Invoke-OZOEnableBitLocker: the restart's outcome (F4, D5)" {
+    BeforeEach {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @())))
+        Mock Import-OZOBitLockerModule { $true }
+        Mock Get-OZORSoPXml { return , (New-Object -TypeName System.Xml.XmlDocument) }
+        Mock Test-OZOGPOApplied { $true }
+        Mock Test-OZOSecureBoot { $true }
+        Mock Test-OZOTpm { $true }
+    }
+    It "exits <Expected> when the restart returns <Outcome>" -ForEach @(
+        @{ Outcome = "Done"; Expected = 0 }
+        @{ Outcome = "Failed"; Expected = 1 }
+        @{ Outcome = "Declined"; Expected = 3010 }
+    ) {
+        Mock Restart-OZOComputer { $Outcome }
+        Invoke-OZOEnableBitLocker -GPOName "OZO BitLocker" -Restart $true -SkipSecureBootCheck $false | Should -Be $Expected
+        Should -Invoke Restart-OZOComputer -Times 1 -Exactly
+    }
+    It "exits 3010 without asking for a restart when -Restart isn't given" {
+        Mock Restart-OZOComputer { "Done" }
+        Invoke-OZOEnableBitLocker -GPOName "OZO BitLocker" -Restart $false -SkipSecureBootCheck $false | Should -Be 3010
+        Should -Invoke Restart-OZOComputer -Times 0 -Exactly
     }
 }
 
@@ -377,15 +504,15 @@ Describe "Invoke-OZO64BitRelaunch (MF6)" {
 Describe "Import-OZOBitLockerModule" {
     It "returns false and logs which module failed" {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
-        Mock Import-Module { throw "Fake: module not found." } -ParameterFilter { $Name -eq "TrustedPlatformModule" }
-        Mock Import-Module { } -ParameterFilter { $Name -eq "BitLocker" }
+        Mock Import-Module { throw "Fake: module not found." } -ParameterFilter { $Name -like "*\TrustedPlatformModule" }
+        Mock Import-Module { } -ParameterFilter { $Name -notlike "*\TrustedPlatformModule" }
         Import-OZOBitLockerModule | Should -BeFalse
         Get-OZOEventText | Should -Match "1002 .*Error importing the TrustedPlatformModule module"
     }
     It "imports with -WhatIf off, globally too, and restores the global preference (MF4)" {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
         $script:SeenWhatIf = @()
-        Mock Import-Module { $script:SeenWhatIf += [Boolean]$global:WhatIfPreference } -ParameterFilter { $Name -eq "BitLocker" -or $Name -eq "TrustedPlatformModule" }
+        Mock Import-Module { $script:SeenWhatIf += [Boolean]$global:WhatIfPreference }
         $Saved = $global:WhatIfPreference
         Try {
             $global:WhatIfPreference = $true
@@ -394,7 +521,15 @@ Describe "Import-OZOBitLockerModule" {
         } Finally {
             $global:WhatIfPreference = $Saved
         }
-        $script:SeenWhatIf | Should -Be @($false, $false)
+        $script:SeenWhatIf | Should -Be @($false, $false, $false, $false)
+    }
+    It "imports BitLocker, TrustedPlatformModule, SecureBoot and Storage by full path from System32, never through PSModulePath (N4)" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
+        $script:SeenName = @()
+        Mock Import-Module { $script:SeenName += [String]$Name }
+        Import-OZOBitLockerModule | Should -BeTrue
+        $Root = Join-Path -Path ([Environment]::SystemDirectory) -ChildPath "WindowsPowerShell\v1.0\Modules"
+        $script:SeenName | Should -Be @("BitLocker", "TrustedPlatformModule", "SecureBoot", "Storage" | ForEach-Object { Join-Path -Path $Root -ChildPath $_ })
     }
 }
 

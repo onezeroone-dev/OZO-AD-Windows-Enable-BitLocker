@@ -73,8 +73,11 @@ Function New-OZOVolume {
         [String] $Lock = "Unlocked",
         [String] $DriveType = "Fixed",
         [Switch] $AutoUnlock,
-        [Int32] $Percent = -1
+        [Int32] $Percent = -1,
+        # The hardware test status GetHardwareTestStatus reports: None, Failed or Pending. By default Pending for an unencrypted operating system volume that has a TPM-type protector (Enable-BitLocker ran and waits for the restart), otherwise None
+        [ValidateSet("", "None", "Failed", "Pending")][String] $HardwareTest = ""
     )
+    If ($HardwareTest -eq "") { $HardwareTest = "None"; If ($Type -eq "OperatingSystem" -and $Status -eq "FullyDecrypted" -and @($Protectors | Where-Object { @("Tpm", "TpmPin", "TpmStartupKey", "TpmPinStartupKey") -contains $_ }).Count -gt 0) { $HardwareTest = "Pending" } }
     If ($Percent -lt 0) { $Percent = 100; If ($Status -eq "FullyDecrypted") { $Percent = 0 } ElseIf ($Status -like "*InProgress" -or $Status -like "*Suspended") { $Percent = 42 } }
     $List = New-Object -TypeName System.Collections.ArrayList
     $Number = 0
@@ -86,7 +89,7 @@ Function New-OZOVolume {
     }
     $Auto = $null
     If ($Type -eq "Data") { $Auto = [Boolean]$AutoUnlock }
-    return @{ MountPoint = $MountPoint; VolumeType = $Type; VolumeStatus = $Status; ProtectionStatus = $Protection; LockStatus = $Lock; EncryptionPercentage = $Percent; AutoUnlockEnabled = $Auto; DriveType = $DriveType; KeyProtector = $List }
+    return @{ MountPoint = $MountPoint; VolumeType = $Type; VolumeStatus = $Status; ProtectionStatus = $Protection; LockStatus = $Lock; EncryptionPercentage = $Percent; AutoUnlockEnabled = $Auto; DriveType = $DriveType; KeyProtector = $List; HardwareTest = $HardwareTest }
 }
 
 Function New-OZOFakeMachine {
@@ -106,6 +109,7 @@ Function New-OZOFakeMachine {
         Throw        = @{}
         Calls        = (New-Object -TypeName System.Collections.ArrayList)
         Events       = (New-Object -TypeName System.Collections.ArrayList)
+        SecretReads  = (New-Object -TypeName System.Collections.ArrayList)
         Counter      = 0
     }
 }
@@ -206,6 +210,11 @@ Function Invoke-OZOChild {
 Function Get-OZOChildCall {
     # The calls the last child run made that change something, in order, one string each
     return @($global:OZOMachine.Calls | ForEach-Object { [String]$_ })
+}
+
+Function Get-OZOChildSecretRead {
+    # The times a recovery password entered PowerShell in the last child run (N1), one string each
+    return @($global:OZOMachine.SecretReads | ForEach-Object { [String]$_ })
 }
 
 Function Get-OZOChildEvent {
