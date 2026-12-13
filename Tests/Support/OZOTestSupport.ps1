@@ -109,6 +109,10 @@ Function New-OZOFakeMachine {
         RSoPInvalid  = $false
         Fail         = @{}
         Throw        = @{}
+        # Group Policy doesn't permit storing recovery information in AD: BackupRecoveryInformationToActiveDirectory returns S_FALSE (1), as Windows documents (G5)
+        AdBackupForbidden     = $false
+        # Test-only positive control (G6): ProtectKeyWithNumericalPassword prints the new recovery password on the warning stream, as the BitLocker module's commands do
+        PrintRecoveryPassword = $false
         Calls        = (New-Object -TypeName System.Collections.ArrayList)
         Events       = (New-Object -TypeName System.Collections.ArrayList)
         SecretReads  = (New-Object -TypeName System.Collections.ArrayList)
@@ -187,9 +191,56 @@ Function ConvertTo-OZOTestArgument {
     return $Builder.ToString()
 }
 
+Function Send-OZOChildAnswer {
+    # Writes answers for -Confirm prompts to a child powershell.exe's redirected stdin, then closes it. With stdin redirected the host shows no prompt but reads one line per answer.
+    # The first line is a dummy ("x"): 5.1 can prefix stdin with a byte order mark, which spoils the first line, and "x" is no valid answer either way, so the host asks again
+    # and reads the first real answer (powershell-pitfalls.md, "Testing prompts and mocks"). Never send an empty line: it means the default, Yes.
+    Param ([Parameter(Mandatory = $true)][System.Diagnostics.Process] $Process, [Parameter(Mandatory = $true)][String[]] $Answer)
+    ForEach ($Line in @("x") + $Answer) { $Process.StandardInput.WriteLine($Line) }
+    $Process.StandardInput.Close()
+}
+
+Function Invoke-OZOWrapperChild {
+    # Runs one call of the script's functions with -Confirm in a child powershell.exe against the current fake machine ($env:OZO_BL_MACHINE), answering the prompts from Answer;
+    # returns what the call returned, as a string. A real ShouldProcess decline can't be faked in-process, so this is how a wrapper's answer to a No is tested (N3, G2).
+    Param ([Parameter(Mandatory = $true)][String] $Call, [Parameter(Mandatory = $true)][String[]] $Answer)
+    $Folder = Join-Path -Path (Get-OZOTestDriveRoot) -ChildPath ("wrapper-" + [Guid]::NewGuid().ToString("N"))
+    $null = New-Item -ItemType Directory -Path $Folder
+    $Harness = Join-Path -Path $Folder -ChildPath "harness.ps1"
+    $Lines = @(
+        '$ErrorActionPreference = "Stop"'
+        ('. ''' + (Join-Path -Path $PSScriptRoot -ChildPath "OZOTestSupport.ps1").Replace("'", "''") + '''')
+        'Microsoft.PowerShell.Core\Import-Module -Name $script:OZOFakeModule -Force'
+        '. (Get-OZOFunctionScriptBlock -Path $script:OZOScriptPath)'
+        '. ([ScriptBlock]::Create($script:OZOMarkerStub))'
+        ('$Result = ' + $Call + ' -Confirm')
+        '[Console]::WriteLine("RESULT=" + [String]$Result)'
+    )
+    [System.IO.File]::WriteAllText($Harness, (($Lines -join "`r`n") + "`r`n"), [System.Text.Encoding]::ASCII)
+    $StartInfo = New-Object -TypeName System.Diagnostics.ProcessStartInfo -ArgumentList (Join-Path -Path $PSHOME -ChildPath "powershell.exe"), ("-NoProfile -ExecutionPolicy Bypass -File " + (ConvertTo-OZOTestArgument -Value $Harness))
+    $StartInfo.UseShellExecute = $false
+    $StartInfo.RedirectStandardOutput = $true
+    $StartInfo.RedirectStandardError = $true
+    $StartInfo.RedirectStandardInput = $true
+    $Process = [System.Diagnostics.Process]::Start($StartInfo)
+    Try {
+        $ErrorTask = $Process.StandardError.ReadToEndAsync()
+        Send-OZOChildAnswer -Process $Process -Answer $Answer
+        $Output = $Process.StandardOutput.ReadToEnd()
+        $Process.WaitForExit()
+        $ErrorText = $ErrorTask.Result
+    } Finally {
+        $Process.Dispose()
+    }
+    $Line = @($Output -split "`r?`n" | Where-Object { $_ -like "RESULT=*" })
+    If ($Line.Count -ne 1) { throw ("The wrapper child printed no single RESULT line. Output: " + $Output + " Errors: " + $ErrorText) }
+    return $Line[0].Substring(7)
+}
+
 Function Invoke-OZOChild {
     # Runs a stubbed sandbox copy of the script in a child powershell.exe against a fake machine; sets $global:OZOOut, $global:OZOCode and $global:OZOMachine.
     # Mode File runs "powershell.exe -File copy args", as deployment tools do; Mode Command runs "& 'copy' args" inside -Command, as at a prompt.
+    # Answer runs the child without -NonInteractive and writes each answer to its stdin, for -Confirm prompts (see Send-OZOChildAnswer).
     Param (
         [Parameter(Mandatory = $true)][String] $Target,
         [Parameter(Mandatory = $true)][Hashtable] $Machine,
@@ -197,7 +248,8 @@ Function Invoke-OZOChild {
         [String] $PowerShell = (Join-Path -Path $PSHOME -ChildPath "powershell.exe"),
         [ValidateSet("File", "Command")][String] $Mode = "File",
         [Switch] $KeepWindir,
-        [Switch] $ActionThrows
+        [Switch] $ActionThrows,
+        [String[]] $Answer = @()
     )
     $Copy = New-OZOSandboxCopy -Path $Target -Stub $script:OZOStub
     $Root = Join-Path -Path (Get-OZOTestDriveRoot) -ChildPath ("child-" + [Guid]::NewGuid().ToString("N"))
@@ -218,13 +270,16 @@ Function Invoke-OZOChild {
             $Quoted = @($Argument | ForEach-Object { If ($_ -like "-*") { $_ } Else { "'" + $_.Replace("'", "''") + "'" } }) -join " "
             $CommandLine = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command " + (ConvertTo-OZOTestArgument -Value ("& '" + $Copy.Replace("'", "''") + "' " + $Quoted + "; exit `$LASTEXITCODE"))
         }
+        If ($Answer.Count -gt 0) { $CommandLine = $CommandLine.Replace("-NoProfile -NonInteractive ", "-NoProfile ") }
         $StartInfo = New-Object -TypeName System.Diagnostics.ProcessStartInfo -ArgumentList $PowerShell, $CommandLine
         $StartInfo.UseShellExecute = $false
         $StartInfo.RedirectStandardOutput = $true
         $StartInfo.RedirectStandardError = $true
+        $StartInfo.RedirectStandardInput = ($Answer.Count -gt 0)
         $Process = [System.Diagnostics.Process]::Start($StartInfo)
         Try {
             $ErrorTask = $Process.StandardError.ReadToEndAsync()
+            If ($Answer.Count -gt 0) { Send-OZOChildAnswer -Process $Process -Answer $Answer }
             $Output = $Process.StandardOutput.ReadToEnd()
             $Process.WaitForExit()
             $global:OZOCode = $Process.ExitCode

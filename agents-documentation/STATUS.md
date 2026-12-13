@@ -13,7 +13,11 @@ N2 fix still restarted and re-added recovery passwords on every run. Fixed the
 same day (D8): the status is read first, a registry marker remembers a started
 test across the restart, and `-RetryHardwareTest` opts back in. Unit suite
 **294 passed, 0 failed** on 5.1 (Pshelly, 2026-12-13, 187 s; PSSA 0; 4 of 4
-G1 mutants killed). Contesta hasn't audited the G1 change yet.
+G1 mutants killed). Contesta hasn't audited the G1 change yet. Later the
+same day Pshelly closed Contesta's G2-G6 (step 1 below): suite **338 passed,
+0 failed** on 5.1 (366 s; PSSA 0); her A1-A6 and A10 all survived the old
+suite and are all killed now. G5 changed the S_FALSE backup error (D9, for
+the human to review).
 
 ## Blocker
 
@@ -21,7 +25,9 @@ None.
 
 ## Next steps
 
-1. **Pshelly, one small job:** Contesta's G2-G6 from
+1. **Done (2026-12-13, Pshelly):** 44 new tests (Functions 163 -> 201,
+   Script 91 -> 97), suite 338/338, mutants A1-A6 and A10 7 of 7 killed (all
+   7 survived the old suite); D9 for the S_FALSE message. Was: Contesta's G2-G6 from
    `reviews/contesta-audit-2-2026-12-13.md`, each test first: G2 wrapper and
    FixProtectors decline tests (her mutants A1, A2, A3, A10 survived); G3 fake
    refuses a wrong CIM namespace (A4); G4 fake checks argument names (A5); G5

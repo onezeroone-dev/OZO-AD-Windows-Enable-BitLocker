@@ -643,6 +643,11 @@ Function Invoke-OZOVolumeMethod {
         If ($null -ne $Result) {
             # Return value present; report it in hexadecimal
             $Code = "0x" + ([UInt32]$Result.ReturnValue).ToString("X8")
+            # Determine if the Active Directory backup returned S_FALSE, which Windows documents as Group Policy not permitting it
+            If ($MethodName -eq "BackupRecoveryInformationToActiveDirectory" -and [UInt32]$Result.ReturnValue -eq 1) {
+                # S_FALSE; name the likely cause
+                throw ("Win32_EncryptableVolume." + $MethodName + " returned " + $Code + " (S_FALSE): Group Policy doesn't permit storing BitLocker recovery information in Active Directory. The likely cause is the BitLocker GPO: check that it turns on backup of recovery information to AD DS for this drive type.")
+            }
         }
         throw ("Win32_EncryptableVolume." + $MethodName + " returned " + $Code + ".")
     }

@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Pshelly, Contesta's G2-G6)
+
+- G2: real `-Confirm` declines in child processes (each change wrapper returns Declined; whole-script C1-C4); N3 table rows for the FixProtectors TPM and auto-unlock steps. G3/G4: the fake refuses wrong CIM namespaces and undocumented or missing argument names. G5: S_FALSE from the AD backup names the GPO (D9, for the human to review). G6: renamed the leak tests and added positive controls (fake prints the password on request).
+- Suite 294 -> **338 passed**, 0 failed, 5.1, 366 s; PSSA 0. Mutants A1-A6, A10: 7/7 survived the old suite, 7/7 killed by the new.
+- Next: Contesta's third audit (G1/D8 and G2-G6); Commela gets the new D9 text.
+
 ## 2026-12-13 (consultant, independent cycle continued)
 
 - Agents: consultant, Pshelly (F1, F2-F9, D6 N1-N4; then G1/D8), Contesta (re-audit).

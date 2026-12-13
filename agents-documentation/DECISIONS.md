@@ -205,3 +205,28 @@ killed). Details she decided, accepted by the consultant:
 - Marker values: `HardwareTestVolume` and `HardwareTestStarted` (UTC). A
   failed marker write after encryption starts is a warning; the volume still
   counts as Done.
+
+## D9: AD backup refused by Group Policy says so (2026-12-13, Pshelly; for the human to review)
+
+Contesta's G5: `BackupRecoveryInformationToActiveDirectory` returns S_FALSE
+(1) when "Group Policy does not permit the storage of recovery information
+to Active Directory" (Learn, the method's page). The script already treated
+1 as a failure (exit 1, no later step for that volume), but its error only
+said "returned 0x00000001.", which doesn't tell the operator where to look.
+
+Decided (Pshelly, under D2): for that method and that code only, the error
+names the likely cause. The event now reads (event 1002):
+
+> Error backing up recovery password protector {ID} for C: to AD.
+> Win32_EncryptableVolume.BackupRecoveryInformationToActiveDirectory returned
+> 0x00000001 (S_FALSE): Group Policy doesn't permit storing BitLocker recovery
+> information in Active Directory. The likely cause is the BitLocker GPO:
+> check that it turns on backup of recovery information to AD DS for this
+> drive type.
+
+Exit code, order and what changes are unchanged (exit 1; nothing after the
+failed backup). S_FALSE from any other method keeps the plain wording. The
+GPO isn't named by `-GPOName` in the text, because the function is shared
+and doesn't see the parameter; the operator knows which GPO they passed.
+Whether a real computer returns 1 here is still a lab question (Contesta's
+second audit, lab item 5).

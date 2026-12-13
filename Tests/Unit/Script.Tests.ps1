@@ -16,8 +16,8 @@ BeforeAll {
 
     Function Invoke-OZOSut {
         # Runs the script under test in a child process; see Invoke-OZOChild
-        Param ([Hashtable] $Machine, [String[]] $Extra = @(), [String] $Mode = "File", [Switch] $ActionThrows)
-        Invoke-OZOChild -Target $script:Target -Machine $Machine -Argument (@("-GPOName", $script:OZOGPOName) + $Extra) -Mode $Mode -ActionThrows:$ActionThrows
+        Param ([Hashtable] $Machine, [String[]] $Extra = @(), [String] $Mode = "File", [Switch] $ActionThrows, [String[]] $Answer = @())
+        Invoke-OZOChild -Target $script:Target -Machine $Machine -Argument (@("-GPOName", $script:OZOGPOName) + $Extra) -Mode $Mode -ActionThrows:$ActionThrows -Answer $Answer
     }
 }
 
@@ -472,13 +472,20 @@ Describe "Preconditions exit 1 (MF3, MF5, MF8, SF3)" {
 }
 
 Describe "Recovery passwords never reach an output stream (MF7, H1, D4)" {
+    It "R0 positive control: a recovery password printed on the warning stream during the run reaches the captured output (G6)" {
+        $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm")))
+        $Machine.PrintRecoveryPassword = $true
+        Invoke-OZOSut -Machine $Machine
+        (Get-OZOChildCall) -match "ProtectKeyWithNumericalPassword" | Should -Not -BeNullOrEmpty
+        $global:OZOOut | Should -Match $script:OZORecoveryPasswordPattern
+    }
     It "R<Name> no recovery password in stdout, stderr or any event" -ForEach @(
         @{ Name = "1 adding a recovery password to an encrypted volume"; Volumes = @{ Protectors = @("Tpm") }; Extra = @() },
         @{ Name = "2 enabling BitLocker on an unencrypted volume"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }; Extra = @() },
         @{ Name = "3 enabling with -Verbose and -Debug"; Volumes = @{ Status = "FullyDecrypted"; Protection = "Off"; Protectors = @() }; Extra = @("-Verbose", "-Debug") }
     ) {
         Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume @Volumes))) -Extra $Extra
-        # Positive control: the run added a recovery password, so there was one to leak
+        # The run added a recovery password (Windows generated it); the CIM route prints none, and R0 shows the capture would see one that was printed
         (Get-OZOChildCall) -match "ProtectKeyWithNumericalPassword" | Should -Not -BeNullOrEmpty
         $global:OZOOut | Should -Not -Match $script:OZORecoveryPasswordPattern
         Get-OZOChildEvent | Should -Not -Match $script:OZORecoveryPasswordPattern
@@ -501,6 +508,45 @@ Describe "Recovery passwords never enter PowerShell, so module logging can't rec
         @(Get-OZOChildCall | Where-Object { $_ -like "*GetKeyProtectorNumericalPassword*" }) | Should -BeNullOrEmpty
         $global:OZOOut | Should -Not -Match $script:OZORecoveryPasswordPattern
         Get-OZOChildEvent | Should -Not -Match $script:OZORecoveryPasswordPattern
+    }
+}
+
+Describe "Answers at a -Confirm prompt (N3, G2)" {
+    # The child runs without -NonInteractive, with its answers on stdin. Extra Yes answers follow each No, so a step that carried on after the No would make a change.
+    It "C1 No to adding the recovery password: nothing changes, the volume stops with a warning, exits 0" {
+        Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-Confirm") -Answer @("N", "Y", "Y", "Y", "Y", "Y")
+        @(Get-OZOChildCall) | Should -BeNullOrEmpty
+        Get-OZOChildEvent | Should -Match "1001 .*Stopped changing C:, because a step was declined\."
+        $global:OZOCode | Should -Be 0
+    }
+    It "C2 Yes to adding the recovery password, No to backing it up: only the recovery password is added, the volume stops with a warning, exits 0" {
+        Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-Confirm") -Answer @("Y", "N", "Y", "Y", "Y", "Y")
+        Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword")
+        Get-OZOChildEvent | Should -Match "1001 .*Stopped changing C:, because a step was declined\."
+        $global:OZOCode | Should -Be 0
+    }
+    It "C3 FixProtectors, No to adding the TPM protector after the backup: the volume stops with a warning, exits 0" {
+        Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("RecoveryPassword")))) -Extra @("-Confirm") -Answer @("Y", "N", "Y", "Y", "Y")
+        Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-1}")
+        Get-OZOChildEvent | Should -Match "1001 .*Stopped changing C:, because a step was declined\."
+        $global:OZOCode | Should -Be 0
+    }
+    It "C4 positive control: Yes to every step encrypts as without -Confirm and exits 3010" {
+        Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))) -Extra @("-Confirm") -Answer @("Y", "Y", "Y", "Y", "Y", "Y")
+        Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EncryptAfterHardwareTest")
+        Get-OZOChildEvent | Should -Not -Match "because a step was declined"
+        $global:OZOCode | Should -Be 3010
+    }
+}
+
+Describe "Active Directory backup refused by Group Policy (S_FALSE) (G5)" {
+    It "G5 an unencrypted OS volume: the backup returns S_FALSE, nothing else changes, the event names the GPO as the likely cause, exits 1" {
+        $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyDecrypted -Protection Off -Protectors @()))
+        $Machine.AdBackupForbidden = $true
+        Invoke-OZOSut -Machine $Machine -Extra @("-Restart")
+        Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}")
+        Get-OZOChildEvent | Should -Match "1002 .*returned 0x00000001 \(S_FALSE\): Group Policy doesn't permit storing BitLocker recovery information in Active Directory\. The likely cause is the BitLocker GPO"
+        $global:OZOCode | Should -Be 1
     }
 }
 

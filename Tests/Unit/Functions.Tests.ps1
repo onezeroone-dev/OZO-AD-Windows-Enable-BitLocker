@@ -287,13 +287,20 @@ Describe "The change wrappers (MF4, MF7, MF8)" {
         & $Call | Should -Be "Skipped"
         Get-OZOCallList | Should -BeNullOrEmpty
     }
-    It "<Name> writes no recovery password to any stream, though the BitLocker command printed one (MF7, H1)" -ForEach @(
+    It "positive control: a recovery password printed on the warning stream by a call the wrapper makes is caught by the capture below (G6)" {
+        $Machine = New-OZOFakeMachine -Volume @((New-OZOVolume -Status FullyEncrypted -Protection Off -Protectors @("Tpm")))
+        $Machine.PrintRecoveryPassword = $true
+        Set-OZOFakeMachine -Machine $Machine
+        $Streams = @(Add-OZORecoveryPassword -MountPoint "C:" *>&1)
+        ($Streams | ForEach-Object { [String]$_ }) -join "`n" | Should -Match $script:OZORecoveryPasswordPattern
+    }
+    It "<Name> writes no recovery password to any stream or event: the CIM route prints none, unlike the BitLocker module's commands (MF7, H1, G6)" -ForEach @(
         @{ Name = "Add-OZORecoveryPassword"; Status = "FullyEncrypted"; Protectors = @("Tpm"); Call = { Add-OZORecoveryPassword -MountPoint "C:" } }
         @{ Name = "Enable-OZOBitLocker"; Status = "FullyDecrypted"; Protectors = @("RecoveryPassword"); Call = { Enable-OZOBitLocker -MountPoint "C:" } }
     ) {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Status $Status -Protection Off -Protectors $Protectors)))
         $Streams = @(& $Call *>&1)
-        Get-OZOCallList | Should -Not -BeNullOrEmpty -Because "positive control: the BitLocker command ran and printed a recovery password"
+        Get-OZOCallList | Should -Not -BeNullOrEmpty -Because "the wrapper made its change (a recovery password exists on the volume)"
         ($Streams | ForEach-Object { [String]$_ }) -join "`n" | Should -Not -Match $script:OZORecoveryPasswordPattern
         $Streams[-1] | Should -Be "Done"
         Get-OZOEventText | Should -Not -Match $script:OZORecoveryPasswordPattern
@@ -455,6 +462,8 @@ Describe "Invoke-OZOVolumeAction: a step declined at a -Confirm prompt stops tha
         @{ Name = "Encrypt, data: Encrypt declined, so no auto-unlock"; Declined = "Start-OZOConversion"; Volume = @{ MountPoint = "D:"; Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @("RecoveryPassword") }; Action = "Encrypt" }
         @{ Name = "ResumeEncryption: backup declined, so encryption isn't resumed"; Declined = "Backup-OZORecoveryPassword"; Volume = @{ Status = "EncryptionSuspended"; Protection = "Off" }; Action = "ResumeEncryption" }
         @{ Name = "FixProtectors: recovery password declined, so no TPM protector"; Declined = "Add-OZORecoveryPassword"; Volume = @{ Protectors = @("Password") }; Action = "FixProtectors" }
+        @{ Name = "FixProtectors, OS: TPM protector declined, so the volume stops with the warning (G2, A3)"; Declined = "Add-OZOTpmProtector"; Volume = @{ Protectors = @("RecoveryPassword") }; Action = "FixProtectors" }
+        @{ Name = "FixProtectors, data: auto-unlock declined, so the volume stops with the warning (G2, A10)"; Declined = "Enable-OZOAutoUnlock"; Volume = @{ MountPoint = "D:"; Type = "Data"; Protectors = @("Password") }; Action = "FixProtectors" }
         @{ Name = "Activate, data: protection declined, so no auto-unlock"; Declined = "Resume-OZOBitLocker"; Volume = @{ MountPoint = "D:"; Type = "Data"; Protection = "Off"; Protectors = @() }; Action = "Activate" }
     ) {
         $Snapshot = ConvertTo-OZOSnapshot -Arguments $Volume
@@ -674,5 +683,106 @@ Describe "Write-OZOProvider (SF5)" {
         Mock New-WinEvent { throw "Fake: no event log." }
         $Warnings = Write-OZOProvider -Message "Hello" 3>&1
         [String]$Warnings | Should -Be "Unable to write to the event log: Hello"
+    }
+}
+
+Describe "The change wrappers answer a No at a -Confirm prompt with Declined (N3, G2)" {
+    # A real ShouldProcess decline can't be faked in-process, so each call runs in a child powershell.exe with -Confirm and its answers on stdin (Invoke-OZOWrapperChild).
+    # Extra Yes answers follow the No, so a wrapper that carried on after the No would make a change, and the call list would show it.
+    It "<Call> returns Declined and changes nothing" -ForEach @(
+        @{ Call = 'Add-OZORecoveryPassword -MountPoint "C:"' }
+        @{ Call = 'Backup-OZORecoveryPassword -MountPoint "C:"' }
+        @{ Call = 'Add-OZOTpmProtector -MountPoint "C:"' }
+        @{ Call = 'Remove-OZOKeyProtector -MountPoint "C:" -KeyProtectorId "{TPM-C-1}"' }
+        @{ Call = 'Enable-OZOBitLocker -MountPoint "C:"' }
+        @{ Call = 'Start-OZOConversion -MountPoint "C:" -Method "Encrypt"' }
+        @{ Call = 'Resume-OZOBitLocker -MountPoint "C:"' }
+        @{ Call = 'Enable-OZOAutoUnlock -MountPoint "C:"' }
+        @{ Call = 'Restart-OZOComputer' }
+    ) {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
+        Invoke-OZOWrapperChild -Call $Call -Answer @("N", "Y", "Y", "Y") | Should -Be "Declined"
+        Get-OZOCallList | Should -BeNullOrEmpty
+        (Get-OZOFakeMachineState).MarkerCalls | Should -BeNullOrEmpty
+    }
+    It "positive control: the same child, answered Yes, makes the change and returns Done" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm"))))
+        Invoke-OZOWrapperChild -Call 'Add-OZORecoveryPassword -MountPoint "C:"' -Answer @("Y") | Should -Be "Done"
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword")
+    }
+    It "Backup-OZORecoveryPassword returns Declined when one of two backups is declined, after backing up the other" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protectors @("Tpm", "RecoveryPassword", "RecoveryPassword"))))
+        Invoke-OZOWrapperChild -Call 'Backup-OZORecoveryPassword -MountPoint "C:"' -Answer @("Y", "N", "Y") | Should -Be "Declined"
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
+    }
+}
+
+Describe "Active Directory backup refused by Group Policy (S_FALSE) (G5)" {
+    It "Backup-OZORecoveryPassword returns Failed and names Group Policy and the GPO as the likely cause" {
+        $Machine = New-OZOFakeMachine
+        $Machine.AdBackupForbidden = $true
+        Set-OZOFakeMachine -Machine $Machine
+        Backup-OZORecoveryPassword -MountPoint "C:" | Should -Be "Failed"
+        Get-OZOCallList | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-2}")
+        Get-OZOEventText | Should -Match ("1002 .*Error backing up recovery password protector \{RECOVERYPASSWORD-C-2\} for C: to AD\. " + [Regex]::Escape("Win32_EncryptableVolume.BackupRecoveryInformationToActiveDirectory returned 0x00000001 (S_FALSE): Group Policy doesn't permit storing BitLocker recovery information in Active Directory. The likely cause is the BitLocker GPO: check that it turns on backup of recovery information to AD DS for this drive type."))
+    }
+    It "Invoke-OZOVolumeMethod treats S_FALSE from any other method as an error without the Group Policy hint" {
+        Mock Invoke-CimMethod { [PSCustomObject]@{ ReturnValue = [UInt32]1 } }
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
+        { Invoke-OZOVolumeMethod -MountPoint "C:" -MethodName "EnableKeyProtectors" } | Should -Throw -ExpectedMessage "Win32_EncryptableVolume.EnableKeyProtectors returned 0x00000001."
+    }
+}
+
+Describe "The fake CIM layer refuses what Windows refuses (G3, G4)" {
+    BeforeEach {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
+    }
+    It "Get-CimInstance <Class> in namespace [<Namespace>] throws a FAKE GUARD" -ForEach @(
+        @{ Class = "Win32_EncryptableVolume"; Namespace = "root\CIMV2" }
+        @{ Class = "Win32_EncryptableVolume"; Namespace = "" }
+        @{ Class = "Win32_EncryptableVolume"; Namespace = "root\CIMV2\Security\MicrosoftTpm" }
+        @{ Class = "Win32_Tpm"; Namespace = "root\CIMV2" }
+        @{ Class = "Win32_Tpm"; Namespace = "root\CIMV2\Security\MicrosoftVolumeEncryption" }
+        @{ Class = "Win32_Volume"; Namespace = "root\CIMV2\Security\MicrosoftVolumeEncryption" }
+    ) {
+        $Call = @{ ClassName = $Class }
+        If ($Namespace -ne "") { $Call["Namespace"] = $Namespace }
+        { Get-CimInstance @Call } | Should -Throw -ExpectedMessage "FAKE GUARD*namespace*"
+    }
+    It "Get-CimInstance <Class> in namespace [<Namespace>] is accepted, in any letter case" -ForEach @(
+        @{ Class = "Win32_EncryptableVolume"; Namespace = "root\CIMV2\Security\MicrosoftVolumeEncryption" }
+        @{ Class = "Win32_EncryptableVolume"; Namespace = "ROOT\cimv2\security\microsoftvolumeencryption" }
+        @{ Class = "Win32_Tpm"; Namespace = "root\CIMV2\Security\MicrosoftTpm" }
+        @{ Class = "Win32_Volume"; Namespace = "root\cimv2" }
+        @{ Class = "Win32_Volume"; Namespace = "" }
+    ) {
+        $Call = @{ ClassName = $Class }
+        If ($Namespace -ne "") { $Call["Namespace"] = $Namespace }
+        { $null = Get-CimInstance @Call } | Should -Not -Throw
+    }
+    It "Invoke-CimMethod <Method> with arguments [<Names>] throws a FAKE GUARD" -ForEach @(
+        @{ Method = "EncryptAfterHardwareTest"; Arguments = @{ EncryptionMethd = [UInt32]0; EncryptionFlags = [UInt32]0 }; Names = "EncryptionMethd, EncryptionFlags" }
+        @{ Method = "ProtectKeyWithNumericalPassword"; Arguments = @{ FriendlyName = $null; Password = $null }; Names = "FriendlyName, Password" }
+        @{ Method = "ProtectKeyWithTPM"; Arguments = @{ FriendlyName = $null; PlatformValidationProfil = $null }; Names = "FriendlyName, PlatformValidationProfil" }
+        @{ Method = "BackupRecoveryInformationToActiveDirectory"; Arguments = @{}; Names = "none, VolumeKeyProtectorID missing" }
+        @{ Method = "BackupRecoveryInformationToActiveDirectory"; Arguments = @{ KeyProtectorID = "{RECOVERYPASSWORD-C-2}" }; Names = "KeyProtectorID" }
+        @{ Method = "DeleteKeyProtector"; Arguments = @{}; Names = "none, VolumeKeyProtectorID missing" }
+        @{ Method = "EnableAutoUnlock"; Arguments = @{}; Names = "none, VolumeKeyProtectorID missing" }
+        @{ Method = "GetKeyProtectorType"; Arguments = @{}; Names = "none, VolumeKeyProtectorID missing" }
+        @{ Method = "EnableKeyProtectors"; Arguments = @{ Force = $true }; Names = "Force" }
+        @{ Method = "GetLockStatus"; Arguments = @{ VolumeKeyProtectorID = "{TPM-C-1}" }; Names = "VolumeKeyProtectorID" }
+    ) {
+        $Volume = @(Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume")[0]
+        { Invoke-CimMethod -InputObject $Volume -MethodName $Method -Arguments $Arguments -WhatIf:$false -Confirm:$false } | Should -Throw -ExpectedMessage "FAKE GUARD*argument*"
+        Get-OZOCallList | Should -BeNullOrEmpty
+    }
+    It "Invoke-CimMethod accepts every argument set the script passes" {
+        $Volume = @(Get-CimInstance -Namespace "root\CIMV2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume")[0]
+        { $null = Invoke-CimMethod -InputObject $Volume -MethodName "GetKeyProtectors" -WhatIf:$false -Confirm:$false } | Should -Not -Throw
+        { $null = Invoke-CimMethod -InputObject $Volume -MethodName "GetKeyProtectors" -Arguments @{ KeyProtectorType = [UInt32]3 } -WhatIf:$false -Confirm:$false } | Should -Not -Throw
+        { $null = Invoke-CimMethod -InputObject $Volume -MethodName "GetKeyProtectorType" -Arguments @{ VolumeKeyProtectorID = "{TPM-C-1}" } -WhatIf:$false -Confirm:$false } | Should -Not -Throw
+        { $null = Invoke-CimMethod -InputObject $Volume -MethodName "BackupRecoveryInformationToActiveDirectory" -Arguments @{ VolumeKeyProtectorID = "{RECOVERYPASSWORD-C-2}" } -WhatIf:$false -Confirm:$false } | Should -Not -Throw
+        { $null = Invoke-CimMethod -InputObject $Volume -MethodName "ProtectKeyWithNumericalPassword" -Arguments @{ FriendlyName = $null; NumericalPassword = $null } -WhatIf:$false -Confirm:$false } | Should -Not -Throw
+        { $null = Invoke-CimMethod -InputObject $Volume -MethodName "EnableKeyProtectors" -WhatIf:$false -Confirm:$false } | Should -Not -Throw
     }
 }

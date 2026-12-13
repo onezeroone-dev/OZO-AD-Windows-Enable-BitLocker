@@ -26,6 +26,30 @@ $script:TestNumber = @{ None = 0; Failed = 1; Pending = 2 }
 $script:ErrorGeneric = [UInt32]2150694912
 $script:ErrorProtectorExists = [UInt32]2150694961
 $script:ErrorKeyRequired = [UInt32]2150694941
+# The only namespace each class lives in (G3); Win32_Volume is in root\cimv2, the default when -Namespace is left out
+$script:ClassNamespace = @{ Win32_EncryptableVolume = "root\CIMV2\Security\MicrosoftVolumeEncryption"; Win32_Tpm = "root\CIMV2\Security\MicrosoftTpm"; Win32_Volume = "root\cimv2" }
+# Each Win32_EncryptableVolume method's documented in-parameters (the method pages on Learn, read 2026-12-13), and those it can't work without (G4).
+# Learn marks GetConversionStatus's PrecisionFactor as required, but Microsoft's BitLocker.psm1 calls the method without it, so it counts as optional here.
+$script:MethodArgument = @{
+    GetLockStatus                              = @{ Allowed = @(); Required = @() }
+    GetConversionStatus                        = @{ Allowed = @("PrecisionFactor"); Required = @() }
+    GetProtectionStatus                        = @{ Allowed = @(); Required = @() }
+    GetKeyProtectors                           = @{ Allowed = @("KeyProtectorType"); Required = @() }
+    GetKeyProtectorType                        = @{ Allowed = @("VolumeKeyProtectorID"); Required = @("VolumeKeyProtectorID") }
+    IsAutoUnlockEnabled                        = @{ Allowed = @(); Required = @() }
+    GetHardwareTestStatus                      = @{ Allowed = @(); Required = @() }
+    GetKeyProtectorNumericalPassword           = @{ Allowed = @("VolumeKeyProtectorID"); Required = @("VolumeKeyProtectorID") }
+    ProtectKeyWithNumericalPassword            = @{ Allowed = @("FriendlyName", "NumericalPassword"); Required = @() }
+    BackupRecoveryInformationToActiveDirectory = @{ Allowed = @("VolumeKeyProtectorID"); Required = @("VolumeKeyProtectorID") }
+    ProtectKeyWithTPM                          = @{ Allowed = @("FriendlyName", "PlatformValidationProfile"); Required = @() }
+    DeleteKeyProtector                         = @{ Allowed = @("VolumeKeyProtectorID"); Required = @("VolumeKeyProtectorID") }
+    EncryptAfterHardwareTest                   = @{ Allowed = @("EncryptionMethod", "EncryptionFlags"); Required = @() }
+    Encrypt                                    = @{ Allowed = @("EncryptionMethod", "EncryptionFlags"); Required = @() }
+    ResumeConversion                           = @{ Allowed = @(); Required = @() }
+    EnableKeyProtectors                        = @{ Allowed = @(); Required = @() }
+    ProtectKeyWithExternalKey                  = @{ Allowed = @("FriendlyName", "ExternalKey"); Required = @() }
+    EnableAutoUnlock                           = @{ Allowed = @("VolumeKeyProtectorID"); Required = @("VolumeKeyProtectorID") }
+}
 
 Function Get-FakeBLMachine {
     # Reads the fake machine; refuses a machine file outside TEMP
@@ -304,6 +328,10 @@ Function Get-CimInstance {
     [CmdletBinding()]
     Param ($ClassName, $Namespace, $Filter)
     $Machine = Get-FakeBLMachine
+    # Each class exists only in its own namespace (G3); CIM namespace names ignore letter case
+    [String] $Asked = "root\cimv2"
+    If ([String]::IsNullOrEmpty([String]$Namespace) -eq $false) { $Asked = [String]$Namespace }
+    If ($script:ClassNamespace.ContainsKey([String]$ClassName) -and $Asked -ne $script:ClassNamespace[[String]$ClassName]) { throw ("FAKE GUARD: " + $ClassName + " isn't in namespace " + $Asked + "; Windows has it only in " + $script:ClassNamespace[[String]$ClassName] + ".") }
     Switch ($ClassName) {
         "Win32_Tpm" { return [PSCustomObject]@{ SpecVersion = $Machine.SpecVersion } }
         "Win32_EncryptableVolume" {
@@ -339,6 +367,13 @@ Function Invoke-CimMethod {
     $Machine = Get-FakeBLMachine
     # Like the real cmdlet, -WhatIf skips every method, even a read
     If ($PSCmdlet.ShouldProcess([String]$MethodName) -eq $false) { return }
+    # Only the documented argument names, and the ones the method needs (G4); a misspelt name would fail on a real computer
+    If ($script:MethodArgument.ContainsKey([String]$MethodName)) {
+        [String[]] $Names = @()
+        If ($null -ne $Arguments) { $Names = @($Arguments.Keys | ForEach-Object { [String]$_ }) }
+        ForEach ($Name in $Names) { If ($script:MethodArgument[[String]$MethodName].Allowed -notcontains $Name) { throw ("FAKE GUARD: Win32_EncryptableVolume." + $MethodName + " has no argument " + $Name + ".") } }
+        ForEach ($Name in $script:MethodArgument[[String]$MethodName].Required) { If ($Names -notcontains $Name) { throw ("FAKE GUARD: Win32_EncryptableVolume." + $MethodName + " needs the argument " + $Name + ".") } }
+    }
     $Entry = $null
     ForEach ($Item in $Machine.Volumes) { If ((Get-FakeBLDeviceId -Machine $Machine -Entry $Item) -eq [String]$InputObject.DeviceID) { $Entry = $Item } }
     If ($null -eq $Entry) { throw ("Fake: no volume " + $InputObject.DeviceID) }
@@ -394,13 +429,18 @@ Function Invoke-CimMethod {
             If ($null -ne $Arguments -and [String]::IsNullOrEmpty([String]$Arguments["NumericalPassword"]) -eq $false) { Add-FakeBLSecretRead -Machine $Machine -Text ("ProtectKeyWithNumericalPassword " + $Point) }
             $Machine.Counter = [Int32]$Machine.Counter + 1
             $NewId = "{ADDED-" + $Machine.Counter + "}"
-            $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $NewId; KeyProtectorType = "RecoveryPassword"; RecoveryPassword = (New-FakeBLRecoveryPassword -Machine $Machine) })
+            $Password = New-FakeBLRecoveryPassword -Machine $Machine
+            $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $NewId; KeyProtectorType = "RecoveryPassword"; RecoveryPassword = $Password })
             Save-FakeBLMachine $Machine
+            # Test-only positive control (G6): print the password, as the BitLocker module's commands do, to show the tests' capture would see it
+            If ($Machine.ContainsKey("PrintRecoveryPassword") -and $Machine.PrintRecoveryPassword -eq $true) { Write-Warning ("Recovery password: " + $Password) }
             return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $NewId }
         }
         "BackupRecoveryInformationToActiveDirectory" {
             Save-FakeBLMachine $Machine
             If ($null -eq $Protector -or $Protector.KeyProtectorType -ne "RecoveryPassword") { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
+            # S_FALSE (1): "Group Policy does not permit the storage of recovery information to Active Directory." (backuprecoveryinformationtoactivedirectory-win32-encryptablevolume)
+            If ($Machine.ContainsKey("AdBackupForbidden") -and $Machine.AdBackupForbidden -eq $true) { return [PSCustomObject]@{ ReturnValue = [UInt32]1 } }
             return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
         }
         "ProtectKeyWithTPM" {
