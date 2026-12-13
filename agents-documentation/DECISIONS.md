@@ -9,3 +9,79 @@ supersedes the old one, and note that in the old entry.
 - **Alternatives:** Working on `main`, or a dedicated `onboarding` branch.
 - **Why:** Decided by the human 2026-12-04. Keeps `main` matching what's released while agents add documentation and, later, tests and fixes. The human squash-merges into `main`.
 - **Revisit if:** The human sets up a different branching model for this repo.
+
+## D2: Plan approved; independent cycle (2026-12-12, the human)
+
+- **Decision:** the human approved plan variant 1 and asked the consultant to
+  bring the script up to standard independently, deciding questions and
+  flagging them for later review. Entries marked **For the human to review**
+  are the consultant's calls on the human's behalf. The cycle follows the
+  sibling scripts: Pshelly, Contesta, PaulBlart, Commela and Lawra, then
+  `merge-release`.
+- The README's link to `OZO-Windows-Enable-BitLocker` is this repo's old
+  name (GitHub redirects it); the link is corrected.
+
+## D3: Windows PowerShell 5.1 only (2026-12-12, consultant)
+
+- **Decision:** `#Requires -Version 5.1` and `#Requires -PSEdition Desktop`;
+  CIM instead of WMI. Must still parse in PowerShell 7. Plain functions like
+  OZO-Windows-Event-Log-Provider-Setup; same file name and parameters
+  (`-GPOName`, `-Restart`, `-SkipSecureBootCheck`). Existing unattended
+  command lines keep working and never start prompting (`ConfirmImpact`
+  Medium); `-WhatIf` is honoured everywhere.
+
+## D4: Fix scope and behaviour after the M2, security and policy reviews (2026-12-12, consultant; for the human to review)
+
+Reviews: `reviews/m2-code-review-2026-12-12.md` (Pshelly),
+`reviews/security-review-2026-12-12.md` (PaulBlart),
+`reviews/linny-policy-2026-12-12.md` (Linny).
+
+- **Scope:** all must fix (MF1-MF9) and should fix (SF1-SF9), and
+  PaulBlart's H1, H2, M1-M4 and L1. Pshelly decides the consider items; any
+  that changes what operators see comes back to the consultant. Every bug
+  fix gets a test that fails on the old code.
+- **Never decrypt** (all three reviewers). No `Disable-BitLocker`,
+  `Clear-BitLockerAutoUnlock` or `Suspend-BitLocker` anywhere, and no
+  unbounded wait. Wrong protectors are fixed in place, in Linny's order:
+  add a recovery password if missing, back up every recovery password to AD
+  (stop and exit 1 if a backup fails), add the TPM protector, re-read, and
+  only then remove protectors that aren't wanted. **For the human to review:**
+  1.1.0 decrypted and re-encrypted these machines.
+- **Any TPM-type protector satisfies the TPM requirement** (Tpm, TpmPin,
+  TpmStartupKey, TpmPinStartupKey), so a TPM+PIN machine keeps its PIN
+  (PaulBlart). **For the human to review:** 1.1.0 replaced TPM+PIN with
+  TPM-only by decrypting.
+- **Suspended volumes** (FullyEncrypted, protection Off, protectors present):
+  left alone with a Warning, exit 0; the script never resumes or decrypts
+  them, because an update may be waiting for its restart. **For the human to
+  review:** Linny would resume an indefinite (count 0) suspension; the
+  suspend count isn't verified yet, so the conservative choice was taken.
+- **Not yet activated** (clear key, no protectors; Windows device
+  encryption): activated in place (recovery password, back up, TPM,
+  `Resume-BitLocker`).
+- **In progress:** encrypting is fixed in place if needed and exits 0;
+  paused encryption is resumed; decrypting, locked or unknown states log an
+  error and exit 1.
+- **Recovery passwords never reach any output stream** (PaulBlart H1,
+  Pshelly MF7): every BitLocker cmdlet that can print one runs with
+  `-WarningAction SilentlyContinue`, with a test. **For the human to
+  review:** whether to tell 1.0.0/1.1.0 operators to rotate recovery
+  passwords that may sit in deployment-tool logs; Lawra drafts the
+  release-note advisory.
+- **Backup every run:** recovery passwords on already-compliant volumes are
+  backed up to AD on every run (PaulBlart M4).
+- **Secure Boot:** a `$false` result fails the check (MF3).
+- **`-Restart`** restarts only when a restart is actually needed (MF9),
+  keeping 1.1.0's 30-second `Restart-Computer`. **For the human to review:**
+  Linny prefers `shutdown /r /t 600` with a message, kinder to logged-on
+  users but a timing change.
+- **Exit codes** (were always 0): 1 for any failure, or a volume decrypting,
+  locked or unknown; 3010 when the hardware-test restart is needed and
+  `-Restart` wasn't given; 0 otherwise (compliant, encrypting, suspended,
+  `-WhatIf`, or the restart started). The 32-bit relaunch passes the child's
+  code on. **For the human to review:** Intune platform scripts treat 3010
+  as a failure and retry; documented in the README.
+- **USB disks reporting as Fixed:** no change this cycle (Pshelly Q8).
+- **Version:** 1.2.0, a minor bump: command lines are unchanged.
+  **For the human to review:** the decrypt removal and exit codes are big
+  behaviour changes; 2.0.0 would signal them more loudly.
