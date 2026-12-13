@@ -283,3 +283,11 @@ The first real run on the AD lab client (KNOWLEDGE.md, "Lab run, 2026-12-13") fo
   Lawra's proposed `SECURITY.md` bullets are accepted. D10 and D11 came later
   and are still for review. The optional GitHub security advisory and
   unlisting 1.0.0/1.1.0 on the Gallery were not decided: ask at release.
+
+## D13: The human approves the 1.2.0 release, D10 and D11 (2026-12-13, the human)
+
+- **Decision:** release 1.2.0 (v1.2.0, 2026-12-13), with D10 and D11
+  approved. Also: Linny tests the delegation right before release; redact
+  the lab password in the GUIDE screenshot; the audit SACL in GUIDE.md
+  applies to Everyone; file a GitHub security advisory (drafted by the
+  consultant, published by the human) and unlist 1.0.0 and 1.1.0.

@@ -2,6 +2,14 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (consultant, release and handoff)
+
+Agents: consultant, Contesta, Pshelly, Commela, Lawra, PaulBlart, Linny.
+Audit 4 and confirming run green and sound (370); J1/J3/J4, S12; M3 docs with
+Lawra's texts; Linny's delegation lab test into GUIDE; screenshot redacted.
+Released v1.2.0 (PR #3, `63b100e`); advisory drafted (GHSA-86m5-xp98-45mc).
+Next: the human publishes and unlists; the consultant verifies.
+
 ## 2026-12-13 (Commela, GUIDE delegation from the lab test)
 
 - GUIDE.md step 6 onward replaced with Linny's lab-verified text (`reviews/linny-delegation-lab-2026-12-13.md`): step 6 Read shows entries, not passwords; new step 8 grants Control Access on msFVE-RecoveryPassword with the tested dsacls command; one-command alternative, Full Control / Domain Admins warning without "may", key-package note, undo command.
