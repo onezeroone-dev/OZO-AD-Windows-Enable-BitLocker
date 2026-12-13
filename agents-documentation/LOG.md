@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (consultant, Gallery check)
+
+The human published 1.2.0 and unlisted 1.0.0/1.1.0; the consultant verified
+both (VerifyOnly, independent nupkg check, Published 1900-01-01) and, at the
+human's word, published advisory GHSA-86m5-xp98-45mc.
+
 ## 2026-12-13 (consultant, release and handoff)
 
 Agents: consultant, Contesta, Pshelly, Commela, Lawra, PaulBlart, Linny.
