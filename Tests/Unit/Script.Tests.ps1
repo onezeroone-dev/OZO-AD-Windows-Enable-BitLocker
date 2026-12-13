@@ -92,6 +92,19 @@ Describe "Volumes on a fake machine" {
             Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: ProtectKeyWithNumericalPassword", "Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {ADDED-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EnableKeyProtectors")
             $global:OZOCode | Should -Be 0
         }
+        It "N7b L1: a clear-key OS volume with only a recovery password (an activation stopped by a refused backup, as in the lab) is activated, not left as suspended: backup, TPM, protection on" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protection Off -Protectors @("RecoveryPassword"))))
+            Get-OZOChildCall | Should -Be @("Invoke-CimMethod C: BackupRecoveryInformationToActiveDirectory {RECOVERYPASSWORD-C-1}", "Invoke-CimMethod C: ProtectKeyWithTPM", "Invoke-CimMethod C: EnableKeyProtectors")
+            Get-OZOChildEvent | Should -Match "1001 .*C: is encrypted with a clear key and is missing its protectors"
+            Get-OZOChildEvent | Should -Not -Match "protection is suspended"
+            $global:OZOCode | Should -Be 0
+        }
+        It "N7c L1: a suspended OS volume with a TPM protector but no recovery password is still left alone, with a warning" {
+            Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume -Protection Off -Protectors @("Tpm"))))
+            @(Get-OZOChildCall) | Should -BeNullOrEmpty
+            Get-OZOChildEvent | Should -Match "1001 .*C: is encrypted but BitLocker protection is suspended"
+            $global:OZOCode | Should -Be 0
+        }
         It "N8 a suspended data volume is left alone with a warning (MF1)" {
             Invoke-OZOSut -Machine (New-OZOFakeMachine -Volume @((New-OZOVolume), (New-OZOVolume -MountPoint "D:" -Type Data -Protection Off -Protectors @("RecoveryPassword", "ExternalKey") -AutoUnlock)))
             @(Get-OZOChildCall | Where-Object { $_ -like "*D:*" }) | Should -BeNullOrEmpty

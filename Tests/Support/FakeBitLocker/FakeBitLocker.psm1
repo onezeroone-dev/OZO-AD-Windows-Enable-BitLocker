@@ -396,8 +396,8 @@ Function Invoke-CimMethod {
         "GetKeyProtectors" {
             If ($Fail) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }
             [String[]] $Ids = @($Entry.KeyProtector | Where-Object { $null -eq $Arguments -or $Arguments.ContainsKey("KeyProtectorType") -eq $false -or $script:TypeNumber[[String]$_.KeyProtectorType] -eq [Int32]$Arguments["KeyProtectorType"] } | ForEach-Object { [String]$_.KeyProtectorId })
-            # Windows returns no array at all when there are no protectors
-            If ($Ids.Count -eq 0) { return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $null } }
+            # With no protectors, Windows returns 0 and an empty array (AD lab, 2026-12-13: a never-encrypted volume, a decrypted one and a clear-key one)
+            If ($Ids.Count -eq 0) { return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = [String[]]@() } }
             return [PSCustomObject]@{ ReturnValue = [UInt32]0; VolumeKeyProtectorID = $Ids }
         }
         "GetKeyProtectorType" { If ($Fail -or $null -eq $Protector) { return [PSCustomObject]@{ ReturnValue = $script:ErrorGeneric } }; return [PSCustomObject]@{ ReturnValue = [UInt32]0; KeyProtectorType = [UInt32]$script:TypeNumber[[String]$Protector.KeyProtectorType] } }
@@ -444,8 +444,8 @@ Function Invoke-CimMethod {
             return [PSCustomObject]@{ ReturnValue = [UInt32]0 }
         }
         "ProtectKeyWithTPM" {
-            # At most one TPM-type protector per volume (FVE_E_PROTECTOR_EXISTS)
-            If (@($Entry.KeyProtector | Where-Object { $script:TpmTypes -contains $_.KeyProtectorType }).Count -gt 0) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorProtectorExists } }
+            # At most one Tpm protector per volume (FVE_E_PROTECTOR_EXISTS); a TpmPin beside it is allowed (AD lab, 2026-12-13: Tpm next to TpmPin returned 0, a second Tpm 0x80310031)
+            If (@($Entry.KeyProtector | Where-Object { $_.KeyProtectorType -eq "Tpm" }).Count -gt 0) { Save-FakeBLMachine $Machine; return [PSCustomObject]@{ ReturnValue = $script:ErrorProtectorExists } }
             $Machine.Counter = [Int32]$Machine.Counter + 1
             $NewId = "{ADDED-" + $Machine.Counter + "}"
             $null = $Entry.KeyProtector.Add(@{ KeyProtectorId = $NewId; KeyProtectorType = "Tpm"; RecoveryPassword = "" })

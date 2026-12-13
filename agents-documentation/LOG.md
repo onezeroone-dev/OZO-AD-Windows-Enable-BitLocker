@@ -2,6 +2,13 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Pshelly, first lab run on the AD lab client)
+
+- 21 real runs on `WIN-4AEOJJVTM8K` (admin and SYSTEM, -WhatIf, -Confirm on a real console, activate, encrypt, failed hardware test, retry, data volume, resume). Facts in KNOWLEDGE.md "Lab run, 2026-12-13"; D8, D9, D10 and the CIM hypotheses hold. No checkpoint (the human's lab rule).
+- Found and fixed, test first (D11, for the human to review): L1 an interrupted activation was taken for a suspension forever (new event text "C: is encrypted with a clear key and is missing its protectors; activating BitLocker protection."); L2 12 "Set Alias" What-if lines (CimCmdlets now imported with -WhatIf off); L3 -Confirm asked about every module alias on a real console (confirmation off for the imports). Fake: empty `String[]` from GetKeyProtectors, one protector per TPM type.
+- N1 (PaulBlart): **not found** in events 800/4103/4104, transcripts or output after all runs; positive control: one `Get-BitLockerVolume` call logged the real password. Lawra's rotation steps work in cmd.exe.
+- Suite 350 -> **359 passed**, 0 failed, 5.1; PSSA 0. Next: Commela (texts below in the report), Contesta's audit before the merge.
+
 ## 2026-12-13 (Pshelly, Contesta's H1-H8 and D10)
 
 - D10 (consultant, for the human to review): a refused, declined, failed or simulated `-RetryHardwareTest` keeps the marker; it is replaced when `EncryptAfterHardwareTest` succeeds, removed when the OS volume is found encrypted. The early `Remove-OZOHardwareTestMarker` for a retry is gone.

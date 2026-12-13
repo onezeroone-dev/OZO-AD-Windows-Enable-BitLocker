@@ -24,7 +24,7 @@
     .DESCRIPTION
     Enables BitLocker on all local fixed volumes after verifying that the endpoint meets the BitLocker prerequisites (the named GPO is applied, UEFI Secure Boot is on, and the TPM is ready) and has successfully recorded a recovery password in Active Directory.
 
-    The operating system volume gets a TPM protector and a recovery password; any TPM-type protector (TPM, TPM and PIN, TPM and startup key, TPM and PIN and startup key) is accepted. Data volumes get a recovery password and automatic unlocking, and are processed only once the operating system volume is fully encrypted. Every recovery password is backed up to Active Directory on every run. Missing protectors are added to an encrypted volume in place: the script never decrypts a volume and never suspends BitLocker. A volume whose BitLocker protection is suspended is left alone with a warning. A volume that is encrypted with a clear key and no protectors (Windows device encryption waiting for activation) is activated. Paused encryption is resumed. A volume that is decrypting, is locked, or is in an unknown state is reported as a failure.
+    The operating system volume gets a TPM protector and a recovery password; any TPM-type protector (TPM, TPM and PIN, TPM and startup key, TPM and PIN and startup key) is accepted. Data volumes get a recovery password and automatic unlocking, and are processed only once the operating system volume is fully encrypted. Every recovery password is backed up to Active Directory on every run. Missing protectors are added to an encrypted volume in place: the script never decrypts a volume and never suspends BitLocker. A volume whose BitLocker protection is suspended is left alone with a warning. A volume that is encrypted with a clear key and is missing its protectors (Windows device encryption waiting for activation, or an activation that stopped part way) is activated: for the operating system volume, that means no TPM-type protector; for a data volume, no recovery password. Paused encryption is resumed. A volume that is decrypting, is locked, or is in an unknown state is reported as a failure.
 
     Starting encryption of the operating system volume needs a restart, for the BitLocker hardware test. The script restarts the computer only when that restart is needed and the Restart parameter is given; otherwise it exits with 3010. If the hardware test failed, the script reports a failure, changes nothing and doesn't restart the computer for it. Windows removes every key protector when the test fails and clears the failed status at the next restart, so when the script starts the test it records the volume and the time (UTC) under HKLM:\SOFTWARE\OneZeroOne\OZO-AD-Windows-Enable-BitLocker. A later run that finds the operating system volume still unencrypted, with no key protectors, treats the test as failed. The record is removed once encryption is under way or complete. To try again after fixing the cause, use the RetryHardwareTest parameter.
 
@@ -292,9 +292,9 @@ Function Invoke-OZO64BitRelaunch {
 Function Import-OZOBitLockerModule {
     <#
         .SYNOPSIS
-        Imports the BitLocker, TrustedPlatformModule, SecureBoot and Storage modules from System32; returns false when any can't be imported.
+        Imports the CimCmdlets, BitLocker, TrustedPlatformModule, SecureBoot and Storage modules from System32; returns false when any can't be imported.
         .DESCRIPTION
-        Imports each module by its full path under System32\WindowsPowerShell\v1.0\Modules, never by name, so a module of the same name earlier in PSModulePath (for example in the user's Documents folder) can't stand in for it. The BitLocker module is imported as a check that BitLocker is installed; the script reads and changes volumes through Win32_EncryptableVolume. Turns -WhatIf off for the import, so that a script module imports completely even when the script runs with -WhatIf.
+        Imports each module by its full path under System32\WindowsPowerShell\v1.0\Modules, never by name, so a module of the same name earlier in PSModulePath (for example in the user's Documents folder) can't stand in for it. The BitLocker module is imported as a check that BitLocker is installed; the script reads and changes volumes through Win32_EncryptableVolume. Turns -WhatIf off for the import, so that a script module imports completely even when the script runs with -WhatIf, and CimCmdlets, loaded here rather than on first use, prints no "What if" lines for setting its aliases. Turns confirmation off for the import too, so a run with -Confirm doesn't ask about each alias.
     #>
     # Parameters
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'powershell.exe -File script -WhatIf sets a global WhatIfPreference that script modules read; it is turned off for the import and restored in Finally.')]
@@ -308,10 +308,12 @@ Function Import-OZOBitLockerModule {
     # Save the global -WhatIf preference and turn it off, here and globally
     [Boolean] $SavedWhatIf = $global:WhatIfPreference
     $WhatIfPreference = $false
+    # Turn confirmation off here, so a -Confirm run doesn't ask about each alias a module sets
+    $ConfirmPreference = "None"
     Try {
         $global:WhatIfPreference = $false
         # Iterate over the modules
-        ForEach ($Name in @("BitLocker", "TrustedPlatformModule", "SecureBoot", "Storage")) {
+        ForEach ($Name in @("CimCmdlets", "BitLocker", "TrustedPlatformModule", "SecureBoot", "Storage")) {
             # Try to quietly import the module by its full path
             Try {
                 Import-Module -Name (Join-Path -Path $Modules -ChildPath $Name) -ErrorAction Stop -Verbose:$false *> $null
@@ -951,7 +953,7 @@ Function Get-OZOVolumeAction {
         .SYNOPSIS
         Decides what to do with one volume, from its snapshot. Changes nothing.
         .DESCRIPTION
-        Returns one of: Skip (not a fixed volume), Refuse (locked, decrypting or unknown), Encrypt, PendingRestart (protectors in place, waiting for the hardware-test restart), HardwareTestFailed (operating system volume not encrypted and the hardware test failed, or, with no key protectors left, an earlier run started it), Compliant, FixProtectors (encrypted, protectors missing), Activate (clear key, no protectors), Suspended (protection suspended, protectors present), InProgress (encrypting, protectors in place) or ResumeEncryption (encryption paused). The operating system volume needs a recovery password and any TPM-type protector; a data volume needs a recovery password. An unencrypted operating system volume with its protectors but no hardware test pending is encrypted again: Enable-BitLocker never finished.
+        Returns one of: Skip (not a fixed volume), Refuse (locked, decrypting or unknown), Encrypt, PendingRestart (protectors in place, waiting for the hardware-test restart), HardwareTestFailed (operating system volume not encrypted and the hardware test failed, or, with no key protectors left, an earlier run started it), Compliant, FixProtectors (encrypted, protectors missing), Activate (clear key; the operating system volume has no TPM-type protector, or a data volume no recovery password), Suspended (protection suspended, those protectors present), InProgress (encrypting, protectors in place) or ResumeEncryption (encryption paused). The operating system volume needs a recovery password and any TPM-type protector; a data volume needs a recovery password. An unencrypted operating system volume with its protectors but no hardware test pending is encrypted again: Enable-BitLocker never finished.
         .PARAMETER Volume
         Specifies the volume's snapshot from Get-OZOBitLockerVolume.
         .PARAMETER HardwareTestStarted
@@ -1007,8 +1009,8 @@ Function Get-OZOVolumeAction {
         { @("FullyEncrypted", "FullyEncryptedWipeInProgress", "FullyEncryptedWipeSuspended") -contains $_ } {
             # Determine if protection is off
             If ($Volume.ProtectionStatus -eq "Off") {
-                # Determine if there are no protectors (a clear key: device encryption waiting for activation)
-                If ($Types.Count -eq 0) {
+                # Determine if the volume is missing the protectors a suspension keeps: any TPM-type protector on the operating system volume, a recovery password on a data volume (a clear key: device encryption waiting for activation, or an activation that stopped part way)
+                If (($IsOS -eq $true -and $HasTpm -eq $false) -or ($IsOS -eq $false -and $HasRecoveryPassword -eq $false)) {
                     return "Activate"
                 }
                 # Protectors present; protection is suspended, which Windows or an administrator chose
@@ -1599,8 +1601,8 @@ Function Invoke-OZOVolumeAction {
             return "Done"
         }
         "Activate" {
-            # Clear key and no protectors (device encryption waiting for activation); add the protectors, then turn protection on
-            Write-OZOProvider -Message ($MountPoint + " is encrypted with a clear key and no protectors; activating BitLocker protection.") -Level "Warning"
+            # Clear key and protectors missing (device encryption waiting for activation, or an activation that stopped part way); add the protectors, then turn protection on
+            Write-OZOProvider -Message ($MountPoint + " is encrypted with a clear key and is missing its protectors; activating BitLocker protection.") -Level "Warning"
             [String] $Result = Repair-OZOVolumeProtector -Volume $Volume
             If ($Stop -contains $Result) { return (Get-OZOStopResult -Result $Result -MountPoint $MountPoint) }
             # Determine if every protector was added (not -WhatIf)

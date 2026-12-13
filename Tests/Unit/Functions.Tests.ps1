@@ -47,6 +47,11 @@ Describe "Get-OZOVolumeAction: the state table (SF7, MF1, MF2, D4)" {
         @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("Password", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "FixProtectors" }
         @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Suspended" }
         @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Activate" }
+        # L1 (lab, 2026-12-13): an activation that stopped after the recovery password (backup refused, or a step declined) left the clear key; without a TPM-type protector it isn't a suspension
+        @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Activate" }
+        @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("Password", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Activate" }
+        @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("Tpm"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Suspended" }
+        @{ Type = "OperatingSystem"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("TpmPin", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Suspended" }
         @{ Type = "OperatingSystem"; Status = "FullyEncryptedWipeInProgress"; Protection = "On"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Compliant" }
         @{ Type = "OperatingSystem"; Status = "FullyEncryptedWipeSuspended"; Protection = "On"; Protectors = @("Tpm"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "FixProtectors" }
         @{ Type = "OperatingSystem"; Status = "EncryptionInProgress"; Protection = "Off"; Protectors = @("Tpm", "RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "InProgress" }
@@ -63,6 +68,8 @@ Describe "Get-OZOVolumeAction: the state table (SF7, MF1, MF2, D4)" {
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("Password"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "FixProtectors" }
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("RecoveryPassword", "ExternalKey"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Suspended" }
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Activate" }
+        @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("ExternalKey"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Activate" }
+        @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "Off"; Protectors = @("RecoveryPassword"); Lock = "Unlocked"; Drive = "Fixed"; Expected = "Suspended" }
         @{ Type = "Data"; Status = "FullyDecrypted"; Protection = "Off"; Protectors = @(); Lock = "Unlocked"; Drive = "Removable"; Expected = "Skip" }
         # F3: locked with protection On, so only the lock test can refuse it
         @{ Type = "Data"; Status = "FullyEncrypted"; Protection = "On"; Protectors = @("RecoveryPassword"); Lock = "Locked"; Drive = "Fixed"; Expected = "Refuse" }
@@ -680,15 +687,25 @@ Describe "Import-OZOBitLockerModule" {
         } Finally {
             $global:WhatIfPreference = $Saved
         }
-        $script:SeenWhatIf | Should -Be @($false, $false, $false, $false)
+        $script:SeenWhatIf | Should -Be @($false, $false, $false, $false, $false)
     }
-    It "imports BitLocker, TrustedPlatformModule, SecureBoot and Storage by full path from System32, never through PSModulePath (N4)" {
+    It "L3: imports with confirmation off, so a -Confirm run doesn't ask about each alias the modules set (the AD lab's console showed a Set Alias prompt for each CimCmdlets alias first)" {
+        Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
+        $script:SeenConfirm = @()
+        Mock Import-Module { $script:SeenConfirm += [String]$ConfirmPreference }
+        # The caller's preference, as -Confirm on the script sets it
+        $ConfirmPreference = "Low"
+        Import-OZOBitLockerModule | Should -BeTrue
+        $script:SeenConfirm | Should -Be @("None", "None", "None", "None", "None")
+        $ConfirmPreference | Should -Be "Low"
+    }
+    It "imports CimCmdlets, BitLocker, TrustedPlatformModule, SecureBoot and Storage by full path from System32, never through PSModulePath (N4; L2: CimCmdlets loaded here, with -WhatIf off, prints no What if lines for its aliases)" {
         Set-OZOFakeMachine -Machine (New-OZOFakeMachine)
         $script:SeenName = @()
         Mock Import-Module { $script:SeenName += [String]$Name }
         Import-OZOBitLockerModule | Should -BeTrue
         $Root = Join-Path -Path ([Environment]::SystemDirectory) -ChildPath "WindowsPowerShell\v1.0\Modules"
-        $script:SeenName | Should -Be @("BitLocker", "TrustedPlatformModule", "SecureBoot", "Storage" | ForEach-Object { Join-Path -Path $Root -ChildPath $_ })
+        $script:SeenName | Should -Be @("CimCmdlets", "BitLocker", "TrustedPlatformModule", "SecureBoot", "Storage" | ForEach-Object { Join-Path -Path $Root -ChildPath $_ })
     }
 }
 

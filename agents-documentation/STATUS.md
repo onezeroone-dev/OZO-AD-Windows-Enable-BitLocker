@@ -21,7 +21,10 @@ the human to review). Contesta's third audit (step 2, done): **green and sound,
 with small gaps** (H1-H8; 5 of her 12 D8 mutants survived). Pshelly closed
 them the same day: suite **350 passed, 0 failed** on 5.1 (236 s; PSSA 0),
 B1, B3, B7, B8, B9 all killed, and D10 (for the human to review): a refused
-or declined `-RetryHardwareTest` keeps the hardware-test marker.
+or declined `-RetryHardwareTest` keeps the hardware-test marker. **First lab
+run done (Pshelly, 2026-12-13):** 21 real runs on the AD lab client; D8, D9,
+D10 and the CIM assumptions hold; N1 not found; three bugs found and fixed
+(D11, for the human to review); suite **359 passed, 0 failed** on 5.1, PSSA 0.
 
 ## Blocker
 
@@ -56,7 +59,11 @@ None.
    notice, README License and Trademarks sections, `SECURITY.md` (PaulBlart's
    accepted-risk bullets; he says the third can go now N1 is fixed), and the
    recovery-password advisory replacing the CHANGELOG placeholder.
-4. **Lab run (the human allowed the AD lab, 2026-12-13).** The AD lab was being
+4. **Done (2026-12-13, Pshelly):** the lab run (KNOWLEDGE.md "Lab run,
+   2026-12-13", D11). Still open: the GUIDE.md delegation right on the DC,
+   gpresult XML for a WMI-filtered and an invalid GPO, a real `-Restart` run.
+   Commela's step 3 now also has the D11 texts (event text, help lines) and
+   N1's outcome (the R1 claim can stay). Was: **Lab run (the human allowed the AD lab, 2026-12-13).** The AD lab was being
    rebuilt from 2026-12-13 by the OZO Lab session; the new client has Secure
    Boot and a vTPM. Check `claude/global-projects/ozo-lab/STATUS.md` or ask
    that session it's usable before starting. **Next.** Linny with Pshelly:
@@ -75,9 +82,10 @@ None.
 
 ## Done but unverified
 
-- Every behaviour rests on fakes of `Win32_EncryptableVolume`, TPM and Secure
-  Boot; no real run anywhere yet. D8's model of a failed hardware test comes
-  from Microsoft's documentation, not observation.
+- The lab run (2026-12-13) covered activation, encryption, a failed hardware
+  test and retry, data volumes, -WhatIf, -Confirm and SYSTEM. Not run for
+  real: `-Restart`, TPM+PIN through the whole script, the 32-bit relaunch,
+  WMI-filtered or invalid GPOs. The D11 tests aren't audited by Contesta yet.
 
 ## Open questions (for the human to review)
 
@@ -88,4 +96,6 @@ telling 1.0.0/1.1.0 operators to rotate recovery passwords; D7 (a declined
 step stops that volume; error texts now quote CIM return codes); D8 (a failed
 hardware test stops for good until `-RetryHardwareTest`; a registry marker
 under `HKLM:\SOFTWARE\OneZeroOne\`); D9 (the S_FALSE backup error names the
-GPO); D10 (a refused or declined retry keeps the marker).
+GPO); D10 (a refused or declined retry keeps the marker); D11 (lab fixes: an
+interrupted activation is activated, not left as suspended; no alias prompts
+or What-if lines from module imports).
