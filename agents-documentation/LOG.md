@@ -2,6 +2,17 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (Pshelly, Contesta's audit-4 gaps)
+
+- Tests and fake only. J1: N7d (whole script, D: with only an external key, protection off, auto-unlock on: RP added and backed up, protection on, no second external key, new event, exit 0). J3: K1 rows (null and empty `VolumeKeyProtectorID`). J4: fake `Enable-BitLocker` now refuses only a second Tpm, like the CIM fake; 4 rows pin both. J5 left.
+- Suite 359 -> **366 passed**, 0 failed, 5.1, 244 s; PSSA 0. Mutants L1b and K1 killed, plus both fake TPM-rule reversions.
+
+## 2026-12-13 (Commela, M3 documentation pass)
+
+- Lawra's texts 1-5 applied; SECURITY.md added (D12, no "Proposed" markers); README rebuilt in Support-Doctor's shape (title fixed, examples without -SkipSecureBootCheck, -RetryHardwareTest, advisory, What the script records, License, Trademarks, credits); CHANGELOG 1.2.0 row (L1-L3, D9, advisory); GUIDE.md delegation per PaulBlart (L2) and alt text on every screenshot.
+- Script: help block rewritten (.DESCRIPTION 2420 characters, 4 examples) and comments brought to house style; comments and help only, code tokens identical to f9c6257. Unit suite 366 passed, 0 failed (with Pshelly's in-progress test edits).
+- Open: GUIDE step 6 (Read) and event 4662 still need Linny on the lab DC; HelpMessage strings left as they were (code).
+
 ## 2026-12-13 (consultant, handoff)
 
 Agents: consultant, Pshelly (four jobs), Contesta, Lawra.

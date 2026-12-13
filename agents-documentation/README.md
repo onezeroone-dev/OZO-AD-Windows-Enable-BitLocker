@@ -38,3 +38,4 @@ list, so keep it accurate and don't remove past contributors.
 - Linny: BitLocker policy, deployment timeouts and restart practice
 - Contesta: test audit and mutation testing of 1.2.0
 - Lawra: licensing review, SECURITY.md and the recovery-password advisory texts (2026-12-13)
+- Commela: comments, help and user documentation for 1.2.0 (M3, 2026-12-13)
