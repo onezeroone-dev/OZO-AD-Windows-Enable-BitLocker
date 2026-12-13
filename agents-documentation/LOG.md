@@ -2,6 +2,14 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-13 (consultant, independent cycle continued)
+
+- Agents: consultant, Pshelly (F1, F2-F9, D6 N1-N4; then G1/D8), Contesta (re-audit).
+- Pshelly: suite 182 -> 263, 17/17 mutants killed (Contesta's 9 survivors M1, X1, X2, X14-X16, X19-X21; her F1, P1-P6).
+- Contesta's re-audit: 263/263 but G1 broken (N2 premise contradicts Microsoft's docs); her mutants A1-A10: A7, A8, A9 killed; A1-A6, A10 survived (G2-G5).
+- D8 decided; Pshelly fixed G1: 294/294, G1 mutants M1-M4 (marker check off, Failed only with protectors, marker never removed, Retry ignored) all killed.
+- Next: Pshelly G2-G6; Contesta third audit; Lawra then Commela; lab run on the rebuilt AD lab.
+
 ## 2026-12-12 (consultant, independent cycle)
 
 - Agents: consultant, Pshelly (M1/M2 review, then fixes and suite), PaulBlart (security reviews 1 and 2), Linny (policy answers), Contesta (audit, entry above).
