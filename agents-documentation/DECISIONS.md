@@ -110,3 +110,24 @@ Reviews: `reviews/m2-code-review-2026-12-12.md` (Pshelly),
   KNOWLEDGE.md "Lab questions still open" (above all `-TpmProtector` on a
   TpmPin volume, `Encrypt`/`ResumeConversion`, real gpresult XML for a
   WMI-filtered GPO).
+
+## D6: After PaulBlart's second read (2026-12-12, consultant; for the human to review)
+
+From `reviews/security-review-2-2026-12-12.md`. The human asked to favour
+fixing now, so all four new findings are fixed this cycle, each test first.
+
+- **N1 (Medium), module logging records recovery passwords** through
+  Microsoft's `BitLocker.psm1`: read and change volumes through
+  `Win32_EncryptableVolume` CIM methods instead of the BitLocker module's
+  functions wherever a recovery password would pass through them; never
+  call `GetKeyProtectorNumericalPassword`. The release advisory (Lawra)
+  covers pre-1.2.0 output and module-logging event logs.
+- **N2 (Medium), a failed hardware test looks pending forever:** check
+  `GetHardwareTestStatus`; a failed test logs an error and exits 1, and
+  `-Restart` doesn't restart for it. Exit 0 after starting a needed restart
+  stays (D4).
+- **N3 (Low):** declining a `-Confirm` prompt stops the later steps for that
+  volume.
+- **N4 (Low):** import BitLocker, TrustedPlatformModule, SecureBoot and
+  Storage by full path from System32.
+- **I3:** examples stop using `-SkipSecureBootCheck` (Commela).
